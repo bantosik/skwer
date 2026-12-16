@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Skwer: cursors</title>
+<style>
+  body { margin: 0; height: 100vh; overflow: hidden; background: #F3F7F1; font: 16px system-ui; touch-action: none }
+  p { margin: 16px }
+  .dot { position: absolute; width: 24px; height: 24px; margin: -12px; border-radius: 50%; border: 3px solid #fff; box-sizing: border-box }
+</style>
+<p>Move the pointer. Open this address in a second window.</p>
+<script type="module">
+  import { join, smooth, topicFromURL } from "/skwer.js";
+
+  const w = join(`${location.host}/${topicFromURL("cursors")}`);
+  const dots = new Map();
+
+  addEventListener("pointermove", (e) => w.me.set({ x: e.clientX / innerWidth, y: e.clientY / innerHeight }));
+
+  w.on("change", "player/*", (e) => {
+    if (dots.has(e.key)) return;
+    const el = document.body.appendChild(document.createElement("div"));
+    el.className = "dot";
+    el.style.background = `hsl(${parseInt(e.key.slice(-6), 16) % 360} 80% 55%)`;
+    dots.set(e.key, el);
+  });
+  w.on("delete", "player/*", (e) => { dots.get(e.key)?.remove(); dots.delete(e.key); });
+
+  requestAnimationFrame(function frame() {
+    for (const [key, el] of dots) {
+      const p = smooth(w, key);
+      if (p) el.style.translate = `${p.x * innerWidth}px ${p.y * innerHeight}px`;
+    }
+    requestAnimationFrame(frame);
+  });
+</script>

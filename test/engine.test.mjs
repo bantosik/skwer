@@ -1,0 +1,346 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, readdirSync, readFileSync } from "node:fs";
+import { gameTopic, join, smooth } from "../client/dist/skwer.js";
+import { startServer, flakyProxy, until, sleep, tmp } from "./lib.mjs";
+
+let srv;
+const open = [];
+before(async () => { srv = await startServer(["--grace", "600ms"]); });
+after(async () => { for (const w of open) w.leave(); await srv.stop(); });
+let count = 0;
+const topic = () => `t-${process.pid}-${++count}`;
+async function enter(t, host = srv.host, o) { const w = join(`${host}/${t}`, o); open.push(w); await w.ready; return w; }
+
+test("two clients see each other, and me disappears on leave", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t);
+  assert.notEqual(a.id, b.id);
+  assert.match(a.player, /^p_/);
+  assert.equal(a.player, b.player, "same key pair, same player");
+  a.me.set({ x: 1 }); a.me.set({ z: 2 });
+  await until(() => b.get(a.me.key)?.value.z === 2, "position");
+  assert.deepEqual(b.get(a.me.key).value, { x: 1, z: 2 });
+  assert.equal(b.get(a.me.key).owner, a.id);
+  const gone = []; b.on("delete", "player/*", (e) => gone.push(e.key));
+  const left = []; b.on("leave", (p) => left.push(p.id));
+  a.leave();
+  await until(() => gone.length && left.length, "leave", 500);
+  assert.deepEqual([gone, left], [[a.me.key], [a.id]]);
+});
+
+test("change subscription replays the present state first", async () => {
+  const t = topic(), a = await enter(t);
+  a.set("tree/1", { h: 3 });
+  const b = await enter(t), seen = [];
+  await until(() => b.get("tree/1"), "tree");
+  b.on("change", "tree/*", (e, prev) => seen.push([e.key, e.value.h, prev?.value.h]));
+  await sleep(5);
+  a.set("tree/1", { h: 4 });
+  await until(() => seen.length === 2, "second change");
+  assert.deepEqual(seen, [["tree/1", 3, undefined], ["tree/1", 4, 3]]);
+});
+
+test("set works before ready; scalars replace, objects merge", async () => {
+  const t = topic(), a = join(`${srv.host}/${t}`); open.push(a);
+  a.shared.set("door", "open"); a.me.set({ name: "Ala" }); a.set("o", { a: 1 }); a.set("o", { b: 2 });
+  await a.ready;
+  const b = await enter(t);
+  await until(() => b.get("o") && b.get(a.me.key), "early sets");
+  assert.equal(b.shared.get("door"), "open");
+  assert.deepEqual(b.get("o").value, { a: 1, b: 2 });
+  b.set("o", 7);
+  await until(() => a.get("o").value === 7, "scalar");
+});
+
+test("claim race: exactly one winner, others cannot write, release hands over", async () => {
+  const t = topic(), ws = await Promise.all(Array.from({ length: 8 }, () => enter(t)));
+  const got = await Promise.all(ws.map((w) => w.claim("car/17")));
+  assert.equal(got.filter(Boolean).length, 1);
+  const win = ws[got.indexOf(true)], lose = ws[got.indexOf(false)];
+  win.set("car/17", { x: 5 });
+  await until(() => lose.get("car/17")?.value.x === 5, "owner write");
+  const no = []; lose.on("reject", (r) => no.push(r));
+  lose.set("car/17", { x: 999 });
+  assert.equal(lose.get("car/17").value.x, 999, "optimistic");
+  await until(() => no.length, "rejection");
+  assert.equal(lose.get("car/17").value.x, 5, "rolled back");
+  assert.deepEqual(no, [{ key: "car/17", reason: "owned" }]);
+  win.set("car/17", { x: 6 }); win.release("car/17");
+  await until(() => lose.get("car/17").owner === null, "release");
+  assert.equal(lose.get("car/17").value.x, 6);
+  assert.equal(await lose.claim("car/17"), true);
+});
+
+test("update never loses a concurrent change", async () => {
+  const t = topic(), ws = await Promise.all(Array.from({ length: 5 }, () => enter(t)));
+  await Promise.all(ws.flatMap((w) => Array.from({ length: 10 }, () => w.update("score", (n) => (n ?? 0) + 1))));
+  await until(() => ws.every((w) => w.get("score").value === 50), "50");
+  assert.equal(await ws[0].update("score", () => undefined), 50);
+});
+
+test("nobody can write someone else's player entity", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t);
+  const no = []; b.on("reject", (r) => no.push(r.reason));
+  b.set(a.me.key, { x: 1 });
+  await until(() => no.length, "reject");
+  assert.deepEqual(no, ["reserved"]);
+  assert.equal(b.get(a.me.key), undefined);
+  await assert.rejects(b.claim(a.me.key), /reserved/);
+});
+
+test("delete reaches everyone; a client that is late never sees it", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t);
+  a.set("k", { a: 1 }); await until(() => b.get("k"), "k");
+  b.delete("k"); await until(() => !a.get("k"), "deleted");
+  a.set("k", { b: 2 }); await until(() => b.get("k"), "again");
+  assert.deepEqual(b.get("k").value, { b: 2 }, "old fields are gone");
+});
+
+test("events go to others or to one, never back", async () => {
+  const t = topic(), [a, b, c] = await Promise.all([enter(t), enter(t), enter(t)]), log = [];
+  for (const [n, w] of Object.entries({ a, b, c })) w.on("event", "hit", (d, from) => log.push([n, d.p, from === a.id]));
+  a.send("hit", { p: 1 }); a.send("hit", { p: 2 }, b.id);
+  await until(() => log.length === 3, "events"); await sleep(50);
+  assert.deepEqual(log.sort(), [["b", 1, true], ["b", 2, true], ["c", 1, true]]);
+});
+
+test("short drop: same id, claim kept, changes from both sides arrive, update not doubled", async () => {
+  const p = await flakyProxy(srv.port), t = topic(), a = await enter(t, p.host), b = await enter(t);
+  const id = a.id, left = []; b.on("leave", (x) => left.push(x.id));
+  a.me.set({ x: 1 }); assert.ok(await a.claim("car")); a.set("gone", 1);
+  await until(() => b.get("gone") && b.get(a.me.key), "setup");
+  const ups = Array.from({ length: 5 }, () => a.update("n", (n) => (n ?? 0) + 1).then(() => 1, () => 0));
+  p.setDown(true);
+  await until(() => a.status === "offline", "offline");
+  a.me.set({ x: 2 }); a.set("car", { v: 3 }); b.set("other", { y: 1 }); b.delete("gone");
+  await sleep(100); p.setDown(false);
+  await until(() => a.status === "live", "back");
+  assert.equal(a.id, id);
+  const done = (await Promise.all(ups)).reduce((x, y) => x + y);
+  await until(() => b.get("car")?.value.v === 3 && b.get(a.me.key).value.x === 2 && a.get("other") && !a.get("gone"), "sync");
+  assert.equal(b.get("car").owner, a.id);
+  assert.ok(done >= 4, "at most one update has an unknown result");
+  await until(() => b.get("n").value === done, "count matches confirmed updates");
+  assert.deepEqual(left, []);
+  p.close();
+});
+
+test("long drop: new id, claims freed, my entity comes back under the new id", async () => {
+  const p = await flakyProxy(srv.port), t = topic(), a = await enter(t, p.host), b = await enter(t), old = a.id;
+  a.me.set({ name: "Ala" }); await a.claim("car"); await until(() => b.get("car")?.owner, "claim");
+  p.setDown(true);
+  await until(() => b.get("car").owner === null && !b.get("player/" + old), "grace over");
+  a.shared.set("offline-note", "hi");
+  p.setDown(false);
+  await until(() => b.get("player/" + a.id)?.value.name === "Ala" && a.id !== old, "return", 14000);
+  await until(() => b.shared.get("offline-note") === "hi", "offline write");
+  assert.equal(a.get("car").owner, null);
+  assert.equal(a.list("player/*").length, 1);
+  p.close();
+});
+
+test("world survives clean stop and kill; session entities and owners do not", async () => {
+  const data = tmp(); let s = await startServer(["--save", "50ms"], { data });
+  const a = await enter("keep", s.host);
+  a.set("house", { doors: 2 }); a.set("smoke", { z: 1 }, { life: "session" }); a.me.set({ x: 1 }); await a.claim("house");
+  await sleep(250);
+  assert.equal(await s.stop("SIGKILL"), null);
+  s = await startServer(["--save", "1h"], { data, port: s.port });
+  await until(() => a.status === "live" && a.get("house"), "reconnect", 8000);
+  assert.deepEqual(a.get("house").value, { doors: 2 }); assert.equal(a.get("house").owner, null);
+  assert.equal(a.get("smoke"), undefined);
+  a.set("house", { doors: 3 }); await sleep(150);
+  assert.equal(await s.stop(), 0);
+  a.leave();
+  s = await startServer([], { data });
+  const b = await enter("keep", s.host);
+  assert.deepEqual(b.list().map((e) => [e.key, e.value]), [["house", { doors: 3 }]]);
+  const names = readdirSync(data);
+  assert.ok(names.length === 1 && !names[0].includes("keep") && !readFileSync(`${data}/${names[0]}`, "utf8").includes("keep"), "topic name is not on disk");
+  b.leave(); await s.stop();
+});
+
+test("a write that fails is tried again, and the world is not forgotten meanwhile", async () => {
+  const data = tmp(), s = await startServer(["--save", "100ms"], { data });
+  const failures = () => s.log.split("SAVE FAILED").length - 1;
+  const a = await enter("disk", s.host);
+  chmodSync(data, 0o500);
+  a.set("x", 1);
+  await until(() => failures() >= 2, "a failed write and a retry");
+  a.leave(); await sleep(300); // nobody is here any more, and the disk still refuses
+  const b = await enter("disk", s.host);
+  assert.equal(b.get("x")?.value, 1, "kept in memory");
+  b.leave(); chmodSync(data, 0o700);
+  await until(() => s.log.includes("saved again"), "recovery");
+  await until(async () => (await (await fetch(s.http + "/health")).json()).topics === 0, "leaves memory once it is saved");
+  assert.ok(readFileSync(`${data}/${readdirSync(data)[0]}`, "utf8").includes('"x":1'));
+  assert.equal(await s.stop(), 0);
+});
+
+test("a server that stops without being able to save says so", async () => {
+  const data = tmp(), s = await startServer(["--save", "1h"], { data });
+  const a = await enter("disk", s.host);
+  a.set("x", 1); await sleep(200); chmodSync(data, 0o500);
+  assert.equal(await s.stop(), 1); a.leave(); chmodSync(data, 0o700);
+  assert.match(s.log, /1 worlds could not be saved/);
+});
+
+test("many sends per second are merged, the last value always arrives", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t); let changes = 0;
+  b.on("change", "player/*", () => changes++);
+  for (let i = 0; i <= 500; i++) { a.me.set({ i }); if (i % 10 === 0) await sleep(10); }
+  await until(() => b.get(a.me.key)?.value.i === 500, "last");
+  assert.ok(changes > 3 && changes < 20, `saw ${changes}`);
+});
+
+test("limits are reported, not silent", async () => {
+  const s = await startServer(["--max-peers", "1", "--max-value", "100", "--max-entities", "2"]);
+  const a = await enter("x", s.host), no = []; a.on("reject", (r) => no.push(r.reason));
+  a.set("big", "y".repeat(200)); a.set("1", 1); a.set("2", 1); a.set("3", 1);
+  await until(() => no.length === 2, "rejects"); assert.deepEqual(no, ["too_big", "full"]);
+  await assert.rejects(enter("x", s.host), /topic_full/);
+  a.leave(); await s.stop();
+});
+
+test("bad input throws at the call", async () => {
+  const a = await enter(topic());
+  assert.throws(() => join("no-topic"), /host\/topic/);
+  assert.throws(() => join("h/żółw"), /topic/);
+  assert.throws(() => a.set("a b", 1), /bad key/);
+  assert.throws(() => a.set("a", undefined), /JSON/);
+  assert.throws(() => a.on("chnage", () => {}), /unknown event/);
+});
+
+test("gameTopic: typed names, links and secrets become topics of one game", async () => {
+  const same = { "Bartek's World": "bartek-s-world", "  ŻÓŁTA łódź ": "zolta-lodz", "room #1": "room-1", "a/b": "a-b", "town/abc": "abc",
+    "https://play.example/town/?x=1#town/abc": "abc", "play.example/#town/bartek-s-world": "bartek-s-world", "https://x.example/#r%20%C3%B3": "r-o", "other/abc": "other-abc" };
+  for (const [typed, want] of Object.entries(same)) {
+    assert.equal(gameTopic("town", typed), "town/" + want);
+    assert.equal(gameTopic("town", "town/" + want), "town/" + want, "stays the same when used again");
+  }
+  assert.notEqual(gameTopic("town", "мир 1"), gameTopic("town", "дом 1"));
+  assert.match(gameTopic("town"), /^town\/[a-z2-9]{16}$/);
+  assert.notEqual(gameTopic("town"), gameTopic("town"));
+  for (const bad of ["", "  ", "🎮", "../", "https://play.example/", "x".repeat(130)]) assert.throws(() => gameTopic("town", bad), TypeError, bad);
+  assert.throws(() => gameTopic("my game", "x"), /game name/);
+  await enter(gameTopic("town", "мир 1")); // the server accepts it
+});
+
+test("guest identity and signed host check", async () => {
+  const g = await enter(topic(), srv.host, { identity: "guest" });
+  assert.match(g.player, /^g_/);
+  const s = await startServer(["--host", "play.example"]);
+  await assert.rejects(enter("x", s.host), /--host/);
+  await s.stop();
+});
+
+test("origins", async () => {
+  const s = await startServer(["--origins", "https://a.example"]);
+  const h = (o) => fetch(s.http + "/ws", { headers: { origin: o } }).then((r) => r.status);
+  assert.equal(await h("https://evil.example"), 403);
+  assert.equal(await h("https://a.example"), 426);
+  await s.stop();
+});
+
+test("smooth glides, turns the short way and does not creep after a pause", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t);
+  a.me.set({ x: 0, rot: 3 }); await until(() => b.get(a.me.key), "start");
+  smooth(b, a.me.key); await sleep(600);
+  a.me.set({ x: 10, rot: -3 });
+  const xs = [], rots = [];
+  for (let i = 0; i < 60; i++) { const v = smooth(b, a.me.key); xs.push(v.x); rots.push(v.rot); await sleep(8); }
+  assert.equal(xs[0], 0); assert.equal(xs.at(-1), 10);
+  assert.ok(xs.some((x) => x > 0.5 && x < 9.5), "has steps in between");
+  assert.ok(xs.every((x, i) => !i || x >= xs[i - 1]), "never goes back");
+  assert.ok(rots.every((r) => Math.abs(r) > 2.9), "no turn through zero");
+});
+
+test("shared clock agrees within 60 ms", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t); await sleep(50);
+  assert.ok(Math.abs(a.now() - b.now()) < 60);
+});
+
+// ---- found by the first agent experiment ----
+
+for (const how of ["cut", "silent stall"])
+  test(`${how}: what I wrote while carrying does not move a thing others took meanwhile`, async () => {
+    const p = await flakyProxy(srv.port), t = topic(), a = await enter(t, p.host), b = await enter(t), old = a.id;
+    a.set("box", { x: 0 }); assert.ok(await a.claim("box")); a.set("box", { x: 1 });
+    await until(() => b.get("box")?.value.x === 1, "carry");
+    if (how === "cut") p.setDown(true); else p.stall(true);
+    const carry = setInterval(() => { if (a.get("box")?.mine) a.set("box", { x: 1 + Math.random() }); }, 40);
+    await until(() => a.status === "offline", "client notices", 10000);
+    await until(() => b.get("box").owner === null, "claim expires", 25000);
+    assert.ok(await b.claim("box")); b.set("box", { x: 500 }); b.release("box");
+    a.set("free", 1);
+    p.setDown(true); p.stall(false); p.setDown(false);
+    await until(() => a.status === "live" && a.id !== old, "return", 14000);
+    await until(() => b.get("free"), "writes to unowned things still arrive");
+    await sleep(200); clearInterval(carry);
+    assert.equal(b.get("box").value.x, 500); assert.equal(a.get("box").value.x, 500);
+    p.close();
+  });
+
+test("release is visible at once, and can be followed by claim and set", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t);
+  for (let i = 0; i < 5; i++) {
+    assert.ok(await a.claim("box"));
+    a.set("box", { i }); assert.equal(a.get("box").mine, true);
+    a.release("box");
+    assert.deepEqual([a.get("box").mine, a.get("box").owner, a.get("box").value.i], [false, null, i]);
+  }
+  a.claim("box"); a.set("box", { i: 9 }); a.release("box");
+  await until(() => b.get("box")?.value.i === 9 && b.get("box").owner === null, "order kept");
+  assert.equal(a.get("box").owner, null);
+});
+
+test("smooth: a thing I put down does not step back, a jump does not glide, counters may be left out", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t), o = { snap: 100, fields: ["x"] };
+  await a.claim("box"); smooth(a, "box"); smooth(b, "box");
+  const mine = [], seen = [];
+  const rec = setInterval(() => { for (const [w, l] of [[a, mine], [b, seen]]) { const v = smooth(w, "box", o); if (v?.x !== undefined) l.push(v); } }, 4);
+  for (let x = 0; x <= 60; x += 3) { a.set("box", { x, n: 0 }); await sleep(16); }
+  a.release("box"); await sleep(400);
+  assert.ok(mine.every((v, i) => !i || v.x >= mine[i - 1].x), "never back");
+  await a.claim("box"); a.set("box", { x: 900, n: 10 }); a.release("box"); await sleep(400);
+  clearInterval(rec);
+  assert.equal(seen.at(-1).x, 900);
+  assert.ok(seen.some((v) => v.x % 3 !== 0 && v.x < 60), "glides");
+  for (const l of [mine, seen]) assert.ok(l.every((v) => v.x <= 60 || v.x === 900), "no places in between");
+  assert.ok(seen.every((v) => v.n === 0 || v.n === 10), "whole counters");
+});
+
+test("creating a thing that someone already made and took is not an error", async () => {
+  const t = topic(), a = await enter(t), b = await enter(t);
+  for (let i = 0; i < 20; i++) {
+    const make = (w) => w.update("npc/" + i, (old) => (old ? undefined : { x: 5 }));
+    const other = make(b);
+    await make(a); await a.claim("npc/" + i);
+    assert.equal((await other)?.x, 5);
+  }
+});
+
+test("health tells whether worlds are saved", async () => {
+  assert.equal((await (await fetch(srv.http + "/health")).json()).saves, false);
+});
+
+// ---- found by the second agent experiment ----
+
+test("the shared clock is right on a slow line and never runs backwards", async () => {
+  const p = await flakyProxy(srv.port, 150), t = topic(), far = await enter(t, p.host), here = await enter(t);
+  let last = 0, back = 0; const iv = setInterval(() => { const n = far.now(); if (n < last) back++; last = n; here.me.set({ n }); }, 3);
+  await sleep(1500); clearInterval(iv);
+  assert.ok(Math.abs(far.now() - here.now()) < 40, `apart by ${far.now() - here.now()} ms`);
+  assert.equal(back, 0); p.close();
+});
+
+test("smooth moves evenly, also with 40 ms of delay each way", async () => {
+  const p = await flakyProxy(srv.port, 40), t = topic(), a = await enter(t, p.host), b = await enter(t, p.host), speeds = [];
+  const t0 = performance.now(), iv = setInterval(() => a.me.set({ x: (performance.now() - t0) / 100 }), 8);
+  await until(() => b.get(a.me.key), "start"); smooth(b, a.me.key); await sleep(1000);
+  let was;
+  for (let i = 0; i < 60; i++) { const n = performance.now(), x = smooth(b, a.me.key).x; if (was) speeds.push((x - was.x) / (n - was.n) * 1000); was = { n, x }; await sleep(30); }
+  clearInterval(iv); speeds.sort((x, y) => x - y);
+  console.log("speeds", speeds[0].toFixed(1), speeds[3].toFixed(1), speeds.at(-4).toFixed(1), speeds.at(-1).toFixed(1), "of 10");
+  assert.ok(speeds[3] > 5 && speeds.at(-4) < 15, "real speed is 10"); p.close();
+});

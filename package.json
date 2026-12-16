@@ -1,0 +1,32 @@
+{
+  "name": "skwer",
+  "version": "0.2.0",
+  "description": "Shared worlds for browser games: client for the Skwer server",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bantosik/skwer.git"
+  },
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./client/dist/skwer.d.ts",
+      "default": "./client/dist/skwer.js"
+    }
+  },
+  "files": [
+    "client/dist"
+  ],
+  "scripts": {
+    "build": "tsc -p client && npm run docs && go build -o bin/skwer .",
+    "docs": "node docs/generate.mjs",
+    "test": "npm run build && go vet . && node --test --test-concurrency=1 --test-timeout=120000 test/*.test.mjs && node experiment/2d/check.mjs experiment/2d/reference && node experiment/3d/check.mjs experiment/3d/reference",
+    "check:2d": "node experiment/2d/check.mjs",
+    "check:3d": "node experiment/3d/check.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Coins, single player</title>
+<style>body { margin: 0; background: #10261D; color: #E4F0E6; font: 16px system-ui; text-align: center } canvas { max-width: 100%; background: #1B6B44 }</style>
+<p>Arrow keys or WASD. Score: <b id="score">0</b></p>
+<canvas id="c" width="640" height="400"></canvas>
+<script type="module">
+  const g = document.getElementById("c").getContext("2d");
+  const me = { x: 320, y: 200 };
+  let score = 0;
+  const spot = () => ({ x: 20 + Math.random() * 600, y: 20 + Math.random() * 360 });
+  const coins = Array.from({ length: 5 }, spot);
+
+  const keys = new Set();
+  addEventListener("keydown", (e) => keys.add(e.code));
+  addEventListener("keyup", (e) => keys.delete(e.code));
+  const axis = (a, b, c, d) => (keys.has(a) || keys.has(b)) - (keys.has(c) || keys.has(d));
+
+  let last = performance.now();
+  requestAnimationFrame(function frame(t) {
+    const dt = Math.min(0.05, (t - last) / 1000);
+    last = t;
+    me.x = Math.max(12, Math.min(628, me.x + axis("ArrowRight", "KeyD", "ArrowLeft", "KeyA") * 220 * dt));
+    me.y = Math.max(12, Math.min(388, me.y + axis("ArrowDown", "KeyS", "ArrowUp", "KeyW") * 220 * dt));
+
+    coins.forEach((c, i) => {
+      if (Math.hypot(c.x - me.x, c.y - me.y) < 22) {
+        coins[i] = spot();
+        document.getElementById("score").textContent = ++score;
+      }
+    });
+
+    g.clearRect(0, 0, 640, 400);
+    g.fillStyle = "#FFD23F";
+    for (const c of coins) { g.beginPath(); g.arc(c.x, c.y, 9, 0, 7); g.fill(); }
+    g.fillStyle = "#FF6B2C";
+    g.beginPath(); g.arc(me.x, me.y, 13, 0, 7); g.fill();
+    requestAnimationFrame(frame);
+  });
+</script>

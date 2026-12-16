@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>The yard</title>
+<style>body { margin: 0; background: #16213E; color: #fff; font: 600 16px system-ui; overflow: hidden } p { position: fixed; margin: 12px; text-shadow: 0 1px 3px #000 }</style>
+<p>Arrows walk. Run into the ball to kick it. E takes or leaves a cart. F shoots paint. N switches day and night. Goals: <b id="score">0</b> <span id="net"></span></p>
+<script type="module">
+import * as THREE from "./three.module.min.js";
+
+const SIZE = 20;                                   // the yard is 40 x 40, walls at +-20
+const GOAL = { x: 4, z: -18.5 };                   // behind this line, between -4 and 4
+const me = { x: 0, z: 8, rot: Math.PI, driving: null };
+// What this window shows. Computed every frame from the shared world below.
+const ball = { x: 0, z: 0 };
+const carts = [{ id: 0, x: -10, z: 6, rot: 0 }, { id: 1, x: 10, z: 6, rot: 0 }];
+const lift = { y: 0 };
+let others = [];                                   // the other players
+let shots = [];                                    // flying paint
+let splats = [];                                   // paint on the walls, the newest 40 stay
+let score = 0, night = false;
+
+const clamp = (v, m) => Math.max(-m, Math.min(m, v));
+
+// ---- the shared world ----
+// ball          { x, z, vx, vz, t, score, by }  the last kick (or goal). Every window computes the same roll from it.
+// cart/<id>     { x, z, rot }               owned by its driver
+// paint/<id>    { x, z, dx, dz, t }         one shot. Where it flies or sticks follows from the time.
+// world/night   true or false
+// player/<id>   { x, z, rot, cart }         cart is the key of the cart this player drives, or null
+// The lift follows from the clock alone.
+const net = document.getElementById("net");
+net.textContent = "(connecting)";
+addEventListener("hashchange", () => location.reload()); // another topic is another yard
+const server = new URLSearchParams(location.search).get("server") || "localhost:8080";
+const { join, smooth, topicFromURL } = await import(`//${server}/skwer.js`)
+  .catch((e) => { net.textContent = `(cannot reach ${server})`; throw e; });
+const w = join(`${server}/${topicFromURL("yard")}`);
+w.on("status", (status) => (net.textContent = status === "live" ? "" : `(${status})`));
+await w.ready.catch((e) => { net.textContent = `(${e.message})`; throw e; });
+const cartKey = (id) => `cart/${id}`;
+await Promise.all([
+  w.update("ball", (old) => (old ? undefined : { x: 0, z: 0, vx: 0, vz: 0, t: w.now(), score: 0, by: null })),
+  ...carts.map(({ id, x, z, rot }) => w.update(cartKey(id), (old) => (old ? undefined : { x, z, rot }))),
+]);
+
+// Other players are shown this many ms ago, and with them what they do: their paint and their kicks.
+// More than the default of 150, which stutters when a message needs about 50 ms or more.
+const BEHIND = 200;
+const drawn = (key) => smooth(w, key, { delay: BEHIND, fields: ["x", "z", "rot"] });
+
+// The shared clock, without steps: corrections of w.now() are worked in slowly, so nothing that follows it jumps.
+let clockOffset = w.now() - performance.now(), now = w.now();
+function tickClock(dt) {
+  const error = w.now() - performance.now() - clockOffset;
+  clockOffset += Math.abs(error) > 1000 ? error : clamp(error, dt * 30);
+  now = performance.now() + clockOffset;
+}
+
+// ---- ball ----
+const STEP = 1 / 120, DRAG = Math.exp(-1.3 * STEP), GOAL_WAIT = 1000;
+const rolls = new WeakMap();
+// The whole way of the ball after a kick, until it lies still, and the time when it crosses the goal line.
+function rollOf(kick) {
+  let roll = rolls.get(kick);
+  if (roll) return roll;
+  let { x, z, vx, vz } = kick;
+  roll = { path: [[x, z]], goalAt: Infinity };
+  while (vx || vz) {
+    vx *= DRAG; vz *= DRAG;
+    if (Math.hypot(vx, vz) < 0.15) vx = vz = 0;
+    x += vx * STEP; z += vz * STEP;
+    if (Math.abs(x) > SIZE - 0.6) { x = clamp(x, SIZE - 0.6); vx *= -0.7; }
+    if (Math.abs(z) > SIZE - 0.6) { z = clamp(z, SIZE - 0.6); vz *= -0.7; }
+    roll.path.push([x, z]);
+    if (roll.goalAt === Infinity && z < GOAL.z && Math.abs(x) < GOAL.x) roll.goalAt = kick.t + (roll.path.length - 1) * STEP * 1000;
+  }
+  rolls.set(kick, roll);
+  return roll;
+}
+function rollAt(kick, time) {
+  const { path } = rollOf(kick), i = Math.max(0, Math.min(path.length - 1, (time - kick.t) / 1000 / STEP)), n = Math.floor(i), f = i - n;
+  const [ax, az] = path[n], [bx, bz] = path[Math.min(n + 1, path.length - 1)];
+  return { x: ax + (bx - ax) * f, z: az + (bz - az) * f };
+}
+const sameKick = (a, b) => a.t === b.t && a.x === b.x && a.z === b.z && a.vx === b.vx && a.vz === b.vz;
+const afterGoal = (kick) => ({ x: 0, z: 0, vx: 0, vz: 0, t: rollOf(kick).goalAt, score: kick.score + 1, by: null });
+
+// My kick shows at once and is then written with `update`, so that of two kicks the later one counts in every window,
+// and a kick never takes back a goal that its player had not seen yet.
+let myKick = null, sendingKick = false;
+async function sendKick() {
+  if (sendingKick || !myKick) return;
+  sendingKick = true;
+  const kick = myKick;
+  await w.update("ball", (old) => {
+    if (old.t >= kick.t) return undefined;
+    const known = rollOf(old).goalAt <= kick.t ? afterGoal(old) : old;
+    if (known.score > kick.score) return known === old ? undefined : known;
+    return { ...kick, score: known.score };
+  }).catch(() => {});
+  if (myKick === kick) myKick = null;
+  setTimeout(() => { sendingKick = false; sendKick(); }, 50);   // a cart pushes the ball in every frame
+}
+let reported = null;
+function reportGoal(kick) {
+  if (reported && sameKick(reported, kick)) return;
+  reported = kick;
+  w.update("ball", (old) => (sameKick(old, kick) ? afterGoal(old) : undefined)).catch(() => (reported = null));
+}
+
+// The ball is shown `lag` ms ago: not at all after my own kick, and like the player after someone else's,
+// so that it starts to roll when that player is seen to touch it.
+let kicks = [], lag = 0;                           // kicks: the one that shows, then those still to be shown
+let shownKick = null, shownTime = 0;
+const ballGlide = { x: 0, z: 0 };                  // how far the shown ball still is from its path
+function nextKick(kick) {
+  kicks.push(kick);
+  if (!shownKick || !kick.by || kick.by === w.id) return;
+  const rests = shownKick.t + rollOf(shownKick).path.length * STEP * 1000 < now - BEHIND;
+  lag = rests ? BEHIND : Math.max(lag, Math.min(BEHIND, now - kick.t));
+}
+function updateBall(dt, jump) {
+  const shared = w.get("ball")?.value;
+  if (!shared) return;
+  if (!kicks.length || !sameKick(kicks.at(-1), shared)) nextKick(shared);
+  if (rollOf(shared).goalAt <= now) reportGoal(shared);
+  if (jump) lag = 0;
+
+  let kick, time = now - lag;
+  if (myKick && myKick.t > shared.t && myKick.score >= shared.score) { kick = myKick; time = now; lag = 0; kicks = kicks.slice(-1); }
+  else {
+    while (kicks.length > 1 && (jump || kicks[1].t <= time + 1 || kicks[1].by === w.id)) kicks.shift();
+    kick = kicks[0];
+  }
+  const inGoal = rollOf(kick).goalAt <= time;
+  if (time - rollOf(kick).goalAt > GOAL_WAIT) kick = afterGoal(kick);   // nobody confirmed it: offline, or it rolled in after everyone left
+
+  const at = rollAt(kick, time);
+  if (!shownKick || jump || kick.score !== score) ballGlide.x = ballGlide.z = 0;
+  else if (!sameKick(kick, shownKick)) {           // a kick that arrived late: glide over to its path
+    const was = rollAt(shownKick, shownTime + dt * 1000);
+    ballGlide.x += was.x - at.x; ballGlide.z += was.z - at.z;
+    if (Math.hypot(ballGlide.x, ballGlide.z) > 6) ballGlide.x = ballGlide.z = 0;   // much has happened meanwhile, after a connection loss
+  }
+  const fade = Math.exp(-12 * dt);
+  ballGlide.x *= fade; ballGlide.z *= fade;
+  shownKick = kick; shownTime = time; score = kick.score;
+  ball.x = at.x + ballGlide.x; ball.z = at.z + ballGlide.z;
+
+  const bx = ball.x - me.x, bz = ball.z - me.z, near = Math.hypot(bx, bz);
+  if (near < 1.2 && !inGoal) {
+    myKick = { x: ball.x, z: ball.z, vx: (bx / (near || 1)) * 10, vz: (bz / (near || 1)) * 10, t: Math.max(now, shared.t + 1), score, by: w.id };
+    shownKick = myKick; shownTime = now; lag = 0; ballGlide.x = ballGlide.z = 0;
+    sendKick();
+  }
+}
+
+// ---- paint ----
+const myPaint = new Set();
+function shoot() {
+  const key = `paint/${w.id}-${Math.round(now)}-${myPaint.size}`;
+  myPaint.add(key);
+  w.set(key, { x: me.x, z: me.z, dx: Math.sin(me.rot), dz: Math.cos(me.rot), t: now });
+  // The shooter clears what nobody shows any more. A few extra stay for windows that are a little behind.
+  for (const { key } of landed(now).slice(0, -50)) w.delete(key);
+}
+const wallAfter = (from, d) => (d ? (Math.sign(d) * SIZE - from) / d : Infinity);   // distance to the wall
+function flight({ key, value: p }) {
+  const way = Math.min(wallAfter(p.x, p.dx), wallAfter(p.z, p.dz));
+  return { key, p, way, lands: p.t + way / 24 * 1000 };
+}
+const at = ({ p }, way) => ({ x: p.x + p.dx * way, z: p.z + p.dz * way });
+const landed = (time) => w.list("paint/*").map(flight)
+  .filter((f) => f.lands <= time - (myPaint.has(f.key) ? 0 : BEHIND))
+  .sort((a, b) => a.lands - b.lands || (a.key < b.key ? -1 : 1));
+function updatePaint() {
+  splats = landed(now).slice(-40).map((f) => at(f, f.way));
+  shots = [];
+  for (const f of w.list("paint/*").map(flight)) {
+    const time = now - (myPaint.has(f.key) ? 0 : BEHIND);
+    if (time >= f.p.t && time < f.lands) shots.push(at(f, (time - f.p.t) / 1000 * 24));
+  }
+}
+
+// ---- carts ----
+let taking = null, wanted = false;                 // the cart I am asking for, and whether I still want it
+async function useCart() {
+  if (me.driving !== null) { w.release(cartKey(me.driving)); me.driving = null; return; }
+  if (taking) { wanted = !wanted; return; }
+  const cart = carts.find((c) => Math.hypot(c.x - me.x, c.z - me.z) < 2.5 && !w.get(cartKey(c.id))?.owner);
+  if (!cart) return;
+  const key = cartKey(cart.id);
+  taking = key; wanted = true;
+  const mine = await w.claim(key).catch(() => false);
+  taking = null;
+  if (!mine) return;
+  const { x, z } = w.get(key).value;
+  if (!wanted || Math.hypot(x - me.x, z - me.z) > 5) { w.release(key); return; }
+  me.driving = cart.id; me.x = x; me.z = z;
+}
+const cartGlide = carts.map(() => ({ x: 0, z: 0, mine: false }));
+function updateCarts(dt) {
+  carts.forEach((cart, i) => {
+    const key = cartKey(cart.id), v = drawn(key), glide = cartGlide[i], mine = !!w.get(key)?.mine;
+    if (!v) return;
+    // `smooth` shows my own cart without delay, so one that its last driver has just left would skip ahead.
+    if (mine && !glide.mine) { glide.x = cart.x - v.x; glide.z = cart.z - v.z; }
+    glide.mine = mine;
+    const fade = Math.exp(-12 * dt);
+    glide.x *= fade; glide.z *= fade;
+    cart.x = v.x + glide.x; cart.z = v.z + glide.z; cart.rot = v.rot;
+  });
+}
+
+// ---- players ----
+function publishMe() {
+  const pose = { x: me.x, z: me.z, rot: me.rot, cart: me.driving === null ? null : cartKey(me.driving) }, was = w.me.value;
+  if (!was || Object.keys(pose).some((k) => was[k] !== pose[k])) w.me.set(pose);
+}
+function updateOthers() {
+  others = [];
+  for (const p of w.list("player/*")) {
+    if (p.mine) continue;
+    const v = drawn(p.key);
+    if (!v) continue;
+    const cart = carts.find((c) => cartKey(c.id) === v.cart && w.get(v.cart)?.owner === p.owner);
+    const { x, z } = cart ?? v;                    // a driver sits exactly in the cart
+    others.push({ key: p.key, x, z, riding: !!cart });
+  }
+}
+
+const keys = new Set();
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("keydown", (e) => {
+  keys.add(e.code);
+  if (e.repeat) return;
+  if (e.code === "KeyE") useCart();
+  if (e.code === "KeyF") shoot();
+  if (e.code === "KeyN") w.update("world/night", (old) => !old).catch(() => {});
+});
+
+function update(dt, jump) {
+  tickClock(dt);
+  if (me.driving !== null && !w.get(cartKey(me.driving))?.mine) me.driving = null;   // lost during a long connection loss
+  const dx = keys.has("ArrowRight") - keys.has("ArrowLeft"), dz = keys.has("ArrowDown") - keys.has("ArrowUp");
+  if (dx || dz) {
+    const speed = (me.driving === null ? 6 : 11) * dt / Math.hypot(dx, dz);
+    me.rot = Math.atan2(dx, dz);
+    me.x = clamp(me.x + dx * speed, SIZE - 1);
+    me.z = clamp(me.z + dz * speed, SIZE - 1);
+    if (me.driving !== null) w.set(cartKey(me.driving), { x: me.x, z: me.z, rot: me.rot });
+  }
+  publishMe();
+  updateBall(dt, jump);
+  updateCarts(dt);
+  updateOthers();
+  updatePaint();
+  lift.y = 2.5 + 2.5 * Math.sin(now / 1000 * 0.8);
+  night = w.shared.get("world/night") ?? false;
+}
+
+// ---- drawing ----
+const renderer = new THREE.WebGLRenderer();
+document.body.append(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
+const resize = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
+addEventListener("resize", resize); resize();
+const sky = new THREE.HemisphereLight("#ffffff", "#556655", 2.4), sun = new THREE.DirectionalLight("#ffffff", 1.5);
+sun.position.set(8, 20, 12); scene.add(sky, sun);
+const mesh = (geometry, color) => { const m = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color })); scene.add(m); return m; };
+const box = (color, w, h, d, x, y, z) => { const m = mesh(new THREE.BoxGeometry(w, h, d), color); m.position.set(x, y, z); return m; };
+box("#7FB069", 40, 0.2, 40, 0, -0.1, 0);
+for (const [w, d, x, z] of [[41, 0.5, 0, -20.2], [41, 0.5, 0, 20.2], [0.5, 41, -20.2, 0], [0.5, 41, 20.2, 0]]) box("#D9C9A8", w, 2.4, d, x, 1.2, z);
+box("#FFFFFF", 8, 0.05, 1.5, 0, 0.03, -19.2);
+const person = (color) => { const m = mesh(new THREE.CapsuleGeometry(0.5, 0.9, 4, 10), color); m.position.y = 1; return m; };
+const meMesh = person("#FF6B2C");
+const otherMeshes = new Map();
+function drawOthers() {
+  for (const [key, m] of otherMeshes) if (!others.some((o) => o.key === key)) { scene.remove(m); m.geometry.dispose(); m.material.dispose(); otherMeshes.delete(key); }
+  for (const o of others) {
+    if (!otherMeshes.has(o.key)) otherMeshes.set(o.key, person("#00C2D1"));
+    otherMeshes.get(o.key).position.set(o.x, o.riding ? 1.7 : 1, o.z);
+  }
+}
+const ballMesh = mesh(new THREE.IcosahedronGeometry(0.6, 2), "#FFFFFF");
+const cartMeshes = carts.map(() => box("#4D6CFA", 1.8, 0.8, 2.8, 0, 0.5, 0));
+const liftMesh = box("#8D6A9F", 4, 0.4, 4, 14, 0, -12);
+const pool = (color, r) => { const list = []; return (items) => {
+  while (list.length < items.length) list.push(mesh(new THREE.SphereGeometry(r, 10, 8), color));
+  list.forEach((m, i) => { m.visible = i < items.length; if (m.visible) m.position.set(items[i].x, 1.2, items[i].z); });
+}; };
+const drawShots = pool("#E83F6F", 0.2), drawSplats = pool("#E83F6F", 0.6);
+
+function draw() {
+  scene.background = new THREE.Color(night ? "#16213E" : "#A8D8EA");
+  sky.intensity = night ? 0.6 : 2.4; sun.intensity = night ? 0.2 : 1.5;
+  meMesh.position.set(me.x, me.driving === null ? 1 : 1.7, me.z);
+  drawOthers();
+  ballMesh.position.set(ball.x, 0.6, ball.z);
+  carts.forEach((c, i) => { cartMeshes[i].position.set(c.x, 0.5, c.z); cartMeshes[i].rotation.y = c.rot; });
+  liftMesh.position.y = lift.y + 0.2;
+  drawShots(shots); drawSplats(splats);
+  camera.position.set(me.x * 0.7, 15, me.z * 0.7 + 17); camera.lookAt(me.x * 0.7, 0, me.z * 0.7);
+  document.getElementById("score").textContent = score;
+  renderer.render(scene, camera);
+}
+
+let last = performance.now();
+renderer.setAnimationLoop((t) => {
+  const gap = Math.max(0, t - last); last = t;
+  update(Math.min(0.05, gap / 1000), gap > 500);   // after a pause, as in a hidden tab, show the present at once
+  draw();
+});
+
+// What this window currently shows. Used by tests.
+const xz = ({ x, z }) => ({ x, z });
+window.game = {
+  debug: () => structuredClone({
+    me, others: others.map(xz), ball: xz(ball), carts: carts.map((c) => ({ id: c.id, ...xz(c) })), lift: { y: lift.y },
+    shots: shots.map(xz), splats: splats.map(xz), score, night,
+  }),
+};
+</script>
+</html>

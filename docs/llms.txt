@@ -1,0 +1,365 @@
+# Skwer
+
+> Shared worlds for browser games. Every page that joins the same topic sees the same state.
+> The server does not know your game: it stores small JSON entities, sends changes to everyone
+> and decides who owns what. Rendering, physics and rules stay in the page.
+
+This file is enough to integrate a game. Details: /docs/API.md (every call), /docs/PROTOCOL.md (wire format),
+/docs/CONFIG.md (server options), /skwer.d.ts (types). Complete games: /examples/cursors.html,
+/examples/town/index.html, and /examples/coins/before.html next to /examples/coins/after.html,
+the same game before and after integration.
+
+## Quick start
+
+The client is one ES module with no dependencies. Your game ships its own copy, next to the page:
+
+```sh
+curl -O http://localhost:8080/skwer.js
+```
+
+Save this as `index.html` in the same folder and serve the folder with any web server, for example
+`python3 -m http.server 8000`; modules do not load from `file://`. Open http://localhost:8000 in two windows with the same
+address and move the pointer.
+
+```html run
+<!doctype html>
+<canvas id="c" width="600" height="400" style="background:#eee"></canvas>
+<script type="module">
+  import { join, smooth, topicFromURL } from "./skwer.js";
+
+  const w = join(`localhost:8080/${topicFromURL()}`);   // topic is read from #..., or made up and put there
+  await w.ready;                                         // the whole world is here now
+
+  const canvas = document.getElementById("c"), g = canvas.getContext("2d");
+  canvas.onpointermove = (e) => w.me.set({ x: e.offsetX, y: e.offsetY });
+
+  requestAnimationFrame(function frame() {
+    g.clearRect(0, 0, 600, 400);
+    for (const p of w.list("player/*")) {
+      const { x, y } = smooth(w, p.key);                 // glides between network updates
+      g.fillStyle = p.mine ? "tomato" : "royalblue";
+      g.fillRect(x - 8, y - 8, 16, 16);
+    }
+    requestAnimationFrame(frame);
+  });
+</script>
+```
+
+### Why a copy and not an import from the server
+
+A page that imports `http://localhost:8080/skwer.js` runs whatever code that server sends, with all the rights of the page.
+With its own copy it only opens a WebSocket: a bad server can send wrong data, not code. Such a page also works with a
+strict policy, `Content-Security-Policy: script-src 'self'; connect-src wss://play.example`, with your Skwer server as
+`play.example`. The server still allows the direct import, which is handy for a quick prototype on your own machine.
+
+A copy does not update itself. If a server ever stops speaking its protocol version, `w.ready` rejects with `version`:
+fetch the file again.
+
+## Which call for which part of a game
+
+| In the game | Use |
+|---|---|
+| My position, animation, name, score | `w.me.set({...})`. Disappears when I leave. |
+| A thing one person controls for a while: car, carried box | `if (await w.claim(key)) { w.set(key, ...) ... w.release(key) }` |
+| A thing that moves by itself: NPC, animal, moving platform | one client claims it and simulates it, see recipe "NPC" |
+| Anything changed based on its old value: counter, toggle, pick up once, inventory | `await w.update(key, old => new)` |
+| A plain setting where the last write may win: door, colour, text | `w.shared.set(key, value)` or `w.set(key, {...})` |
+| A thing anyone may hit at any time, then it moves by itself: ball, puck, domino | no owner: store the last hit and let every window compute the rest, see recipe "Ball and bullets" |
+| Something thrown or fired | one entity with its start and time, same recipe |
+| Anything that depends only on time: lift, day cycle, traffic lights | no entity, compute it from `w.now()` |
+| A moment nobody needs later: emote, sound, chat line | `w.send(type, data)` and `w.on("event", type, cb)` |
+| The same in every window anyway: map, models, rules | do not share it |
+| Randomly generated map | share only the seed, see recipe "Create once" |
+
+## Rules that prevent most mistakes
+
+1. `await w.ready` before reading the world or using `w.id`. Writing before it is fine.
+2. Never create starting objects with `set`: every new visitor would reset them. Use `update` and return
+   `undefined` when the object exists (recipe "Create once").
+3. Never write `score = w.shared.get("score") + 1`. Two people do it at once and one point is lost. Use `update`.
+4. `claim` can return `false`. Change local state only after it returned `true`.
+5. `set` merges the top-level fields of objects. To replace an object or drop a field, use `update`.
+6. Values from `get`, `list` and callbacks are read-only. Change them through `set` or `update`.
+7. Call `set` as often as you like, every frame too. The client sends about 15 times a second and always the last
+   value. Skip it when nothing changed, so a standing player costs nothing.
+8. Draw shared things with `smooth(w, key)`, also those you control now or have just let go. Draw your own player from
+   local variables. If things can teleport, pass `snap`, the longest step that still glides: `smooth(w, key, { snap: 50 })`.
+   All numbers glide, also counters and numeric ids: name the gliding ones with `fields`, or read the others from `get`.
+9. One entity per thing (`box/1`, `box/2`), not one entity with an array of all boxes. Otherwise everyone
+   overwrites everyone.
+10. Two tabs of one browser are two people: they have different `w.id` but the same `w.player`.
+11. Keys use `A-Z a-z 0-9 . _ : / -`. The prefix `player/` is reserved for `w.me`.
+12. `update` is asynchronous. `await` it before you `claim` or `set` the same key. `set`, `claim` and `release` can follow
+    each other without waiting, their order is kept.
+13. While offline, `set` on a thing nobody owns is kept and sent on return, over newer values of the same fields. Change
+    scores and anything else that matters with `update`.
+14. A topic works like a password: whoever knows it can read and change the world. Keep it after `#` in the page
+    address. A client can lie about everything, so do not use Skwer for prizes or ranking.
+15. Names, chat and every other value come from strangers. Show them with `textContent` or `fillText`, never `innerHTML`,
+    and do not use them as code or as the address of a script.
+16. Games on one server share its topics. When people type the name of a world, pass it through `gameTopic("my-game", name)`,
+    or two games that both get `test` will write into one world.
+
+## Recipes
+
+Each recipe runs as it is in a page with `skwer.js` next to it. In Node 22 save `/skwer.js` as `skwer.mjs` and import that.
+`a` and `b` stand for two visitors.
+
+### Start screen: create or join a world
+
+The world is the part of the page address after `#`, so the address is the invitation. Without it, ask. Choosing sets the
+address, which reloads into the game. Complete page: /examples/coins/after.html.
+
+```js browser
+// <form><button type="button">Create a new world</button> <input required> <button>Join</button> <output></output></form>
+import { join, gameTopic } from "./skwer.js";
+const form = document.querySelector("form"), create = document.querySelector("button");
+const input = document.querySelector("input"), problem = document.querySelector("output");
+
+const topicOf = (name) => { // a typed name, a pasted link, or undefined for a new secret world
+  try { return gameTopic("my-game", name); }
+  catch { problem.textContent = "Use letters or digits, not too many, or paste a link to a world."; }
+};
+const go = (topic) => { if (topic) location.hash = topic; };
+addEventListener("hashchange", () => location.reload());
+create.onclick = () => go(topicOf(undefined));
+form.onsubmit = (e) => { e.preventDefault(); go(topicOf(input.value)); };
+
+const topic = location.hash.length > 1 && topicOf(location.href);
+if (!topic) await new Promise(() => {}); // wait for a choice
+form.hidden = true;
+const w = join(`localhost:8080/${topic}`);
+await w.ready;
+```
+
+There is no list of worlds and no "does not exist": a mistyped name opens a new, empty world. Names people think up can be
+guessed, so make creating a secret world the first choice.
+
+### Create once
+
+```js run
+import { join } from "./skwer.js";
+const a = join("localhost:8080/recipe-create"), b = join("localhost:8080/recipe-create");
+
+for (const w of [a, b]) {
+  await w.ready;
+  w.update("world/seed", (old) => (old === undefined ? 1234 : undefined)); // undefined means: leave it
+  w.update("car/1", (old) => (old ? undefined : { x: 10, z: 0 }));
+}
+b.get("world/seed")?.value; // => 1234
+b.get("car/1")?.value; // => { "x": 10, "z": 0 }
+```
+
+### Take, use and leave a thing
+
+```js run
+import { join } from "./skwer.js";
+const a = join("localhost:8080/recipe-claim"), b = join("localhost:8080/recipe-claim");
+await Promise.all([a.ready, b.ready]);
+a.set("car/1", { x: 0 });
+
+await a.claim("car/1"); // => true
+await b.claim("car/1"); // => false
+a.set("car/1", { x: 25 }); // while I own it, only my writes are accepted
+b.get("car/1")?.value.x; // => 25
+a.release("car/1"); // it stays where it is, anyone may take it
+b.get("car/1")?.owner; // => null
+await b.claim("car/1"); // => true
+```
+
+Release happens by itself when the owner leaves, and closing the tab is leaving. After a connection loss of more than
+about 10 s the claim is gone too, and whatever the former owner wrote meanwhile is dropped, so it cannot move a thing that
+someone else has now. Check each frame: `if (driving && !w.get(driving)?.mine) driving = null`.
+
+If finishing with a thing also changes a counter, keep the counter in the same entity and write both with one `set`:
+`w.set("box/1", { x, y, delivered: n + 1 })` while you own it. The total is the sum over `w.list("box/*")`.
+
+### Pick up once
+
+Only one of many players may win a coin. The function can run more than once, so decide inside it.
+
+```js run
+import { join } from "./skwer.js";
+const a = join("localhost:8080/recipe-pick"), b = join("localhost:8080/recipe-pick");
+await Promise.all([a.ready, b.ready]);
+await a.update("coin/1", () => ({ x: 5, taken: false }));
+
+async function pick(w, key) {
+  let won = false;
+  await w.update(key, (coin) => {
+    won = coin?.taken === false;
+    return won ? { ...coin, taken: true } : undefined;
+  });
+  if (won) await w.update("score", (n) => (n ?? 0) + 1);
+  return won;
+}
+(await Promise.all([pick(a, "coin/1"), pick(b, "coin/1")])).filter(Boolean).length; // => 1
+a.shared.get("score"); // => 1
+```
+
+### NPC
+
+Exactly one client moves the creature. When that client leaves, another one takes over.
+
+```js run
+import { join } from "./skwer.js";
+const a = join("localhost:8080/recipe-npc"), b = join("localhost:8080/recipe-npc");
+await Promise.all([a.ready, b.ready]);
+
+function hostNpc(w, key, step) {
+  let asking = false;
+  return setInterval(async () => {
+    const npc = w.get(key);
+    if (npc?.mine) w.set(key, step(npc.value));
+    else if (!npc?.owner && !asking) {
+      asking = true;
+      await w.claim(key).catch(() => false);
+      asking = false;
+    }
+  }, 50);
+}
+const timers = [a, b].map((w) => hostNpc(w, "npc/dog", (dog) => ({ x: (dog.x ?? 0) + 1 })));
+
+b.list("npc/*").length; // => 1
+b.get("npc/dog")?.value.x > 3; // => true
+a.leave();
+b.get("npc/dog")?.mine; // => true
+timers.forEach(clearInterval);
+```
+
+`claim` on a key that does not exist creates it with the value `{}`. If the creature needs starting values, create it first:
+`await w.update("npc/dog", (old) => (old ? undefined : { x: 0, hp: 10 }))`, then start claiming.
+A hidden browser tab stops its animation frames but stays connected. Run NPCs in `setInterval`, or release them on
+`visibilitychange`.
+
+### Ball and bullets
+
+Do not let one client own a ball that everybody kicks: the owner would block the others. Store the last kick with its time.
+Each window computes the same path from it, so nothing is sent while the ball rolls, and it rolls on when the kicker leaves.
+
+```js run
+import { join } from "./skwer.js";
+const a = join("localhost:8080/recipe-ball"), b = join("localhost:8080/recipe-ball");
+await Promise.all([a.ready, b.ready]);
+await a.update("ball", (old) => (old ? undefined : { x: 0, v: 0, t: 0, kick: 0, goals: 0 }));
+
+const kick = (w, x, v) => w.update("ball", (ball) => ({ ...ball, x, v, t: w.now(), kick: ball.kick + 1 }));
+function ballNow(w) { // a formula, or fixed steps of for example 16 ms from t to now
+  const { x, v, t } = w.get("ball")?.value ?? { x: 0, v: 0, t: 0 };
+  const s = (w.now() - t) / 1000;
+  return x + (v / 1.3) * (1 - Math.exp(-1.3 * s)); // slows down by friction
+}
+await kick(a, 0, 13);
+ballNow(b) > 2; // => true
+await kick(b, ballNow(b), -13); // anyone can kick a rolling ball
+ballNow(a) < 0; // => true
+
+// Every window that sees the goal reports it. Only the first report for this kick counts.
+const goal = (w, seen) => w.update("ball", (ball) =>
+  ball.kick === seen ? { x: 0, v: 0, t: 0, kick: seen + 1, goals: ball.goals + 1 } : undefined);
+const seen = a.get("ball").value.kick;
+await Promise.all([goal(a, seen), goal(b, seen)]);
+b.get("ball")?.value.goals; // => 1
+```
+
+`update` takes a round trip. To show my own kick at once, compute from a local copy of the new kick until `get` has it.
+Other players are drawn about 200 ms in the past, but a computed ball is in the present, so it starts just before the kicker
+seems to touch it. If that shows, draw kicks of others with `w.now() - 200`.
+
+A bullet works the same way. One entity is its flight and its mark, also for those who join later or if the shooter leaves:
+
+```js run
+import { join } from "./skwer.js";
+const a = join("localhost:8080/recipe-bullet"), b = join("localhost:8080/recipe-bullet");
+await Promise.all([a.ready, b.ready]);
+let shots = 0;
+function shoot(w, x, speed, wall) {
+  w.set(`shot/${w.id}-${++shots}`, { x, speed, wall, t: w.now() });
+  const all = w.list("shot/*").sort((p, q) => p.value.t - q.value.t);
+  for (const old of all.slice(0, -40)) w.delete(old.key); // keep 40; deleting twice does no harm
+}
+function shotNow(w, { x, speed, wall, t }) {
+  const at = x + speed * Math.max(0, w.now() - t) / 1000;
+  return at < wall ? { x: at, flying: true } : { x: wall, flying: false };
+}
+shoot(a, 0, 100, 20);
+b.list("shot/*").map((s) => shotNow(b, s.value).flying); // => [true]
+b.list("shot/*").map((s) => shotNow(b, s.value)); // => [{ "x": 20, "flying": false }]
+```
+
+### Models in a 3D scene
+
+`change` first fires for everything that already exists, so this one place creates all models.
+
+```js browser
+import { join, smooth, topicFromURL } from "./skwer.js";
+const w = join(`localhost:8080/${topicFromURL()}`);
+const models = new Map();
+w.on("change", "car/*", (e) => {
+  if (models.has(e.key)) return;
+  const model = makeCarModel(e.key); // your function
+  models.set(e.key, model);
+  scene.add(model);
+});
+w.on("delete", "car/*", (e) => {
+  scene.remove(models.get(e.key));
+  models.delete(e.key);
+});
+function everyFrame() {
+  for (const [key, model] of models) {
+    const v = smooth(w, key); // the field "rot" is treated as an angle
+    model.position.set(v.x, 0, v.z);
+    model.rotation.y = v.rot;
+  }
+}
+```
+
+### Server chosen in the page address
+
+A game can take the server from its address, for example `?server=play.example`. Use that only for the connection. Never
+import code from it: anyone can send your players a link with their own server in it, and its code would run in your page.
+
+```js browser
+import { join, topicFromURL } from "./skwer.js"; // always the copy of the game
+const server = new URLSearchParams(location.search).get("server") ?? "localhost:8080";
+const w = join(`${server}/${topicFromURL()}`);
+addEventListener("hashchange", () => location.reload()); // another topic is another world
+```
+
+### Emotes and chat
+
+```js run
+import { join } from "./skwer.js";
+const a = join("localhost:8080/recipe-event"), b = join("localhost:8080/recipe-event");
+await Promise.all([a.ready, b.ready]);
+const heard = [];
+b.on("event", "chat", (data, from) => heard.push([data.text, from === a.id]));
+a.send("chat", { text: "hi" }); // not delivered to myself
+heard; // => [["hi", true]]
+```
+
+Events are not stored. Whoever is offline or joins later does not get them.
+
+## Integration checklist
+
+1. List the state of the game and give each item a row of the table above. Leave out what every window computes alike.
+2. Save `skwer.js` next to the page. `join`, `await w.ready`, then create starting objects with `update`.
+3. Replace local arrays of shared things with `w.list("box/*")`, and local writes with `set`, `claim` or `update`.
+4. Publish my own position with `w.me.set`. Draw others from `w.list("player/*")` without `mine`, using `smooth`.
+5. Show `w.status` somewhere: `"live"`, `"connecting"` or `"offline"`. Reconnecting is automatic. A connection that
+   dies silently is noticed after about 8 s, until then it looks live.
+6. Test in two windows: move, take the same thing at the same moment, reload one, close both and come back.
+
+## When something does not work
+
+| Symptom | Cause |
+|---|---|
+| `refused: ...` in the console, `ready` rejects | The message says why. All codes: /docs/PROTOCOL.md |
+| Warning `change of "x" rejected: owned` | Someone else owns it. Claim it first. |
+| Objects jump back to the start when someone joins | Starting objects made with `set`, see rule 2 |
+| Others move in jumps | Drawn from `get` in place of `smooth`, or `snap` is too small |
+| A thing slides across the map when it should teleport | `smooth` without `snap` |
+| `Failed to resolve module` or a CORS error for `skwer.js` | The file is not next to the page, or the page was opened from `file://`. Serve the folder. |
+| Two windows do not see each other | Different topic or server. Compare `w.topic` and the part after `#`. |
+| The world is empty after everyone left | Server runs with `--data ""` (then `/health` says `"saves":false`), or the entity has `life: "session"` |
+| Phone cannot connect to the dev machine | Use the machine's LAN address in `join`, see /docs/CONFIG.md |

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Skwer: a town with cars for everyone</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #16213E; font: 600 16px system-ui; color: #fff }
+  #hint { position: fixed; left: 16px; top: 16px; max-width: min(340px, 70vw); line-height: 1.4; text-shadow: 0 1px 4px #000 }
+  #hint small { font-weight: 400 }
+  .pad { position: fixed; bottom: 24px; display: flex; gap: 10px; user-select: none; -webkit-user-select: none }
+  .pad button { width: 64px; height: 64px; border: 0; border-radius: 14px; background: #ffffff33; color: #fff; font: 700 22px system-ui; touch-action: none }
+  #ride { position: absolute; right: 0; bottom: 76px; white-space: nowrap; width: auto; padding: 0 20px; background: #FF6B2C; color: #10261D; font-size: 18px }
+</style>
+<div id="hint">WASD or arrows. E takes or leaves a car.<br><small id="net">connecting</small></div>
+<div class="pad" style="left:16px"><button data-k="ArrowLeft" aria-label="Turn left">◀</button><button data-k="ArrowRight" aria-label="Turn right">▶</button></div>
+<div class="pad" style="right:16px"><button id="ride" hidden>Get in</button><button data-k="ArrowDown" aria-label="Back">▼</button><button data-k="ArrowUp" aria-label="Forward">▲</button></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { join, smooth, topicFromURL } from "/skwer.js";
+
+// ---- scenery: the same in every window, so it is not shared state ----
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.shadowMap.enabled = true;
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#F6B98A");
+scene.fog = new THREE.Fog("#F6B98A", 60, 150);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 300);
+const resize = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
+addEventListener("resize", resize); resize();
+scene.add(new THREE.HemisphereLight("#FFE4C4", "#3D5448", 1.6));
+const sun = new THREE.DirectionalLight("#FFD9A0", 2.6);
+sun.position.set(40, 45, 20); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, far: 140 });
+scene.add(sun);
+const mat = (color) => new THREE.MeshLambertMaterial({ color });
+function box(parent, color, w, h, d, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color));
+  m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
+}
+let seed = 7;
+const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+box(scene, "#4A5560", 170, 1, 170, 0, -0.5, 0).castShadow = false;
+const solid = [];
+const walls = ["#E8C9A0", "#D98E73", "#C9D6C4", "#F0E3C8", "#A9B8C9"];
+for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+  const cx = i * 30, cz = j * 30;
+  box(scene, "#8FA08F", 20, 0.3, 20, cx, 0.05, cz);
+  if (!i && !j) continue;
+  for (const [ox, oz] of [[-5, -5], [5, -5], [-5, 5], [5, 5]]) {
+    const h = 5 + rnd() * 13, s = 7 + rnd() * 2;
+    box(scene, walls[(rnd() * 5) | 0], s, h, s, cx + ox, h / 2, cz + oz);
+    for (let y = 2; y < h - 1; y += 2.6) box(scene, "#39465C", s + 0.1, 0.9, s * 0.7, cx + ox, y, cz + oz).castShadow = false;
+    solid.push([cx + ox, cz + oz, s / 2]);
+  }
+}
+box(scene, "#5E9E5A", 18, 0.2, 18, 0, 0.2, 0);
+const basin = new THREE.Mesh(new THREE.CylinderGeometry(3, 3.2, 0.9, 24), mat("#D8D2C4")); basin.position.y = 0.6; basin.castShadow = true;
+const water = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, 0.1, 24), mat("#6EC1E4")); water.position.y = 1.05;
+scene.add(basin, water); solid.push([0, 0, 2.6]);
+for (const [x, z] of [[-7, -7], [7, -7], [-7, 7], [7, 7], [0, 7.5], [0, -7.5]]) {
+  box(scene, "#6B4A2F", 0.5, 2, 0.5, x, 1, z);
+  const top = new THREE.Mesh(new THREE.IcosahedronGeometry(1.9, 0), mat("#3E7F4C")); top.position.set(x, 3.3, z); top.castShadow = true; scene.add(top);
+}
+function blocked(x, z, r) {
+  return Math.abs(x) > 82 || Math.abs(z) > 82 || solid.some(([bx, bz, s]) => Math.abs(x - bx) < s + r && Math.abs(z - bz) < s + r);
+}
+
+// ---- things that look different per entity ----
+const hue = (key) => { let h = 0; for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0; return new THREE.Color().setHSL((h % 360) / 360, 0.75, 0.55); };
+function makePerson(key) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.8, 4, 12), mat(hue(key))); body.position.y = 0.95; body.castShadow = true;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.34, 16, 12), mat("#F2C9A0")); head.position.y = 2; head.castShadow = true;
+  g.add(body, head); box(g, "#2C2C2C", 0.4, 0.12, 0.1, 0, 2.05, 0.3); return g;
+}
+function makeCar(key) {
+  const g = new THREE.Group();
+  box(g, hue(key + "!"), 2, 0.8, 4.2, 0, 0.85, 0); box(g, "#25304A", 1.7, 0.7, 2.1, 0, 1.55, -0.2);
+  for (const x of [-1, 1]) for (const z of [-1.3, 1.3]) box(g, "#1A1A1A", 0.35, 0.8, 0.8, x, 0.45, z);
+  for (const x of [-0.65, 0.65]) { const l = box(g, "#FFF3B0", 0.4, 0.25, 0.1, x, 0.95, 2.1); l.name = "light"; }
+  return g;
+}
+
+// ---- shared state ----
+const w = join(`${location.host}/${topicFromURL("town")}`);
+const net = document.getElementById("net"), ride = document.getElementById("ride");
+const say = () => (net.textContent = w.status !== "live" ? "connection lost, trying again" : w.peers.length ? `${w.peers.length + 1} people here` : "Open this address in a second window.");
+w.on("status", say); w.on("join", say); w.on("leave", say);
+
+const models = new Map();
+for (const [pattern, make] of [["player/*", makePerson], ["car/*", makeCar]]) {
+  w.on("change", pattern, (e) => { if (!models.has(e.key)) { const m = make(e.key); models.set(e.key, m); scene.add(m); } });
+  w.on("delete", pattern, (e) => { const m = models.get(e.key); if (m) scene.remove(m); models.delete(e.key); });
+}
+
+await w.ready;
+// The first visitor of an empty town parks the cars. Everyone else finds them where they were left.
+[[15, 6, 0], [15, -14, 0], [-15, 4, Math.PI], [-15, 30, Math.PI], [6, 15, Math.PI / 2], [-30, -15, -Math.PI / 2]].forEach(([x, z, rot], i) =>
+  w.update(`car/${i + 1}`, (old) => (old ? undefined : { x, z, rot })));
+
+const body = { x: (Math.random() - 0.5) * 8, z: 11, rot: Math.PI, speed: 0 };
+let car = null; // key of the car I drive
+w.me.set({ x: body.x, z: body.z, rot: body.rot, car });
+
+const nearCar = () => w.list("car/*").filter((c) => !c.owner && Math.hypot(c.value.x - body.x, c.value.z - body.z) < 4.5)
+  .sort((a, b) => Math.hypot(a.value.x - body.x, a.value.z - body.z) - Math.hypot(b.value.x - body.x, b.value.z - body.z))[0];
+
+let busy = false;
+async function toggleCar() {
+  if (busy) return;
+  if (car) return getOut();
+  const near = nearCar();
+  if (!near) return;
+  busy = true;
+  if (await w.claim(near.key).catch(() => false)) { // two people may try at once, one gets true
+    car = near.key;
+    Object.assign(body, w.get(car).value, { speed: 0 });
+    w.me.set({ car });
+  }
+  busy = false;
+}
+function getOut() {
+  w.release(car);
+  car = null; body.speed = 0;
+  for (const side of [2, -2]) {
+    const x = body.x + Math.cos(body.rot) * side, z = body.z - Math.sin(body.rot) * side;
+    if (!blocked(x, z, 0.4)) { body.x = x; body.z = z; break; }
+  }
+  w.me.set({ x: body.x, z: body.z, rot: body.rot, car });
+}
+
+const keys = new Set();
+const alias = { KeyW: "ArrowUp", KeyS: "ArrowDown", KeyA: "ArrowLeft", KeyD: "ArrowRight" };
+addEventListener("keydown", (e) => { if (e.code === "KeyE" && !e.repeat) toggleCar(); keys.add(alias[e.code] ?? e.code); });
+addEventListener("keyup", (e) => keys.delete(alias[e.code] ?? e.code));
+addEventListener("blur", () => keys.clear());
+ride.onclick = toggleCar;
+for (const b of document.querySelectorAll("[data-k]")) {
+  b.onpointerdown = () => keys.add(b.dataset.k);
+  b.onpointerup = b.onpointercancel = b.onpointerleave = () => keys.delete(b.dataset.k);
+}
+
+function step(dt) {
+  if (car && !w.get(car)?.mine) { car = null; w.me.set({ car }); } // the server gave it away while we were offline
+  const go = keys.has("ArrowUp") - keys.has("ArrowDown"), turn = keys.has("ArrowLeft") - keys.has("ArrowRight");
+  const max = car ? 22 : 6;
+  body.speed += (go * max * (go < 0 ? 0.5 : 1) - body.speed) * Math.min(1, dt * (car ? 1.4 : 12));
+  if (Math.abs(body.speed) < 0.02) body.speed = 0;
+  body.rot += turn * dt * (car ? Math.max(-1, Math.min(1, body.speed / 6)) * 1.9 : 2.8);
+  const x = body.x + Math.sin(body.rot) * body.speed * dt, z = body.z + Math.cos(body.rot) * body.speed * dt, r = car ? 1.2 : 0.4;
+  if (!blocked(x, body.z, r)) body.x = x; else body.speed *= 0.6;
+  if (!blocked(body.x, z, r)) body.z = z; else body.speed *= 0.6;
+  const pose = { x: +body.x.toFixed(3), z: +body.z.toFixed(3), rot: +body.rot.toFixed(3) }, was = w.me.value;
+  if (was.x !== pose.x || was.z !== pose.z || was.rot !== pose.rot) { // send only what moved
+    w.me.set(pose);
+    if (car) w.set(car, pose);
+  }
+}
+
+const eye = new THREE.Vector3(body.x, 8, body.z + 12);
+function draw(dt) {
+  for (const [key, m] of models) {
+    const v = smooth(w, key);
+    if (!v) continue;
+    m.position.set(v.x, 0.2, v.z); m.rotation.y = v.rot;
+    if (key.startsWith("player/")) m.visible = !v.car;
+    else m.traverse((o) => { if (o.name === "light") o.material.emissive.set(w.get(key)?.owner ? "#FFE27A" : "#000000"); });
+  }
+  const back = car ? 11 : 7;
+  eye.lerp(new THREE.Vector3(body.x - Math.sin(body.rot) * back, car ? 6 : 4.5, body.z - Math.cos(body.rot) * back), 1 - Math.exp(-dt * 4));
+  camera.position.copy(eye); camera.lookAt(body.x, 1.6, body.z);
+  const near = !car && nearCar();
+  ride.hidden = !car && !near; ride.textContent = car ? "Get out" : "Get in";
+  renderer.render(scene, camera);
+}
+
+let last = performance.now();
+renderer.setAnimationLoop((t) => { const dt = Math.min(0.05, Math.max(0, t - last) / 1000); last = t; step(dt); draw(dt); });
+window.town = { w, body, keys, toggleCar, get car() { return car; } }; // for tests and the console
+</script>
+</html>

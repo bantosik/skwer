@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Coins, shared</title>
+<style>[hidden] { display: none !important } #start { display: grid; gap: 16px; max-width: 320px; margin: 64px auto; padding: 0 16px } input, button { font: inherit; padding: 12px; min-width: 0; border: 0; border-radius: 8px } button { background: #FFD23F; color: #10261D; cursor: pointer } #start div { display: flex; gap: 8px } #start input { flex: 1 } #start p { margin: 0 } body { margin: 0; background: #10261D; color: #E4F0E6; font: 16px system-ui; text-align: center } canvas { max-width: 100%; background: #1B6B44 }</style>
+<form id="start">
+  <h1>Coins</h1>
+  <button type="button" id="create">Create a new world</button>
+  <label for="name">or enter a world name or link</label>
+  <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
+  <p id="problem" role="alert"></p>
+  <p><small>Anyone who knows the name can join. A new world gets a name nobody can guess.</small></p>
+</form>
+<main id="game" hidden>
+  <p>Arrow keys or WASD. Score: <b id="score">0</b> <span id="net"></span> <button id="copy">Copy link</button></p>
+  <canvas id="c" width="640" height="400"></canvas>
+</main>
+<script type="module">
+  import { join, smooth, gameTopic } from "/skwer.js";   // this page lives on the Skwer server; elsewhere ship the file: "./skwer.js"
+
+  // 0. The world is the part of the address after #. Without one, ask. Choosing sets it, which reloads into the game.
+  const $ = (id) => document.getElementById(id);
+  const topicOf = (name) => {
+    try { return gameTopic("coins", name); }
+    catch { $("problem").textContent = "Use letters or digits, not too many, or paste a link to a world."; }
+  };
+  const go = (topic) => { if (topic) location.hash = topic; };
+  addEventListener("hashchange", () => location.reload());
+  $("create").onclick = () => go(topicOf());
+  $("start").onsubmit = (e) => { e.preventDefault(); go(topicOf($("name").value)); };
+  const topic = location.hash.length > 1 && topicOf(location.href);
+  if (!topic) await new Promise(() => {});                                           // wait for a choice
+  $("start").hidden = true;
+  $("game").hidden = false;
+  $("copy").hidden = !navigator.clipboard;                                           // only on https and localhost
+  $("copy").onclick = () => navigator.clipboard.writeText(location.href).then(() => ($("copy").textContent = "Copied"));
+
+  const w = join(`${location.host}/${topic}`);                                       // 1. join
+  w.on("status", (s) => (document.getElementById("net").textContent = s === "live" ? "" : `(${s})`));
+
+  const g = document.getElementById("c").getContext("2d");
+  const me = { x: 320, y: 200 };
+  let score = 0;
+  const spot = () => ({ x: 20 + Math.random() * 600, y: 20 + Math.random() * 360 });
+  await w.ready;
+  for (let i = 0; i < 5; i++)                                                        // 2. whoever is first creates the coins
+    w.update(`coin/${i}`, (old) => (old ? undefined : { ...spot(), n: 0 }));
+
+  const trying = new Set();
+  async function collect(coin) {                                                     // 3. only one player can win a coin
+    if (trying.has(coin.key)) return;
+    trying.add(coin.key);
+    let won = false;
+    await w.update(coin.key, (now) => {
+      won = now?.n === coin.value.n;
+      return won ? { ...spot(), n: now.n + 1 } : undefined;
+    }).catch(() => (won = false));
+    trying.delete(coin.key);
+    if (won) {
+      document.getElementById("score").textContent = ++score;
+      w.me.set({ score });
+    }
+  }
+
+  const keys = new Set();
+  addEventListener("keydown", (e) => keys.add(e.code));
+  addEventListener("keyup", (e) => keys.delete(e.code));
+  const axis = (a, b, c, d) => (keys.has(a) || keys.has(b)) - (keys.has(c) || keys.has(d));
+
+  let last = performance.now();
+  requestAnimationFrame(function frame(t) {
+    const dt = Math.min(0.05, (t - last) / 1000);
+    last = t;
+    me.x = Math.max(12, Math.min(628, me.x + axis("ArrowRight", "KeyD", "ArrowLeft", "KeyA") * 220 * dt));
+    me.y = Math.max(12, Math.min(388, me.y + axis("ArrowDown", "KeyS", "ArrowUp", "KeyW") * 220 * dt));
+    const sent = w.me.value;
+    if (sent?.x !== me.x || sent?.y !== me.y) w.me.set({ x: me.x, y: me.y });        // 4. publish my position
+
+    for (const c of w.list("coin/*"))
+      if (Math.hypot(c.value.x - me.x, c.value.y - me.y) < 22) collect(c);
+
+    g.clearRect(0, 0, 640, 400);
+    g.fillStyle = "#FFD23F";
+    for (const { value: c } of w.list("coin/*")) { g.beginPath(); g.arc(c.x, c.y, 9, 0, 7); g.fill(); }
+    g.fillStyle = "#8FB4FF";
+    for (const p of w.list("player/*")) {                                            // 5. draw the others, smoothed
+      if (p.mine) continue;
+      const o = smooth(w, p.key);
+      g.beginPath(); g.arc(o.x, o.y, 13, 0, 7); g.fill();
+    }
+    g.fillStyle = "#FF6B2C";
+    g.beginPath(); g.arc(me.x, me.y, 13, 0, 7); g.fill();
+    requestAnimationFrame(frame);
+  });
+</script>

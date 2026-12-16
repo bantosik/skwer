@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Night depot</title>
+<style>body { margin: 0; background: #101726; color: #DCE6F5; font: 16px system-ui; text-align: center }</style>
+<p>Arrows move, Space picks up and drops a box, L switches the lamp. Delivered: <b id="count">0</b> <span id="net"></span></p>
+<canvas id="c" width="800" height="500"></canvas>
+<script type="module">
+const g = document.getElementById("c").getContext("2d");
+const ZONE = { x: 680, y: 380, w: 110, h: 110 };
+
+const BOXES = [[120, 100], [200, 380], [330, 120], [480, 400], [560, 90], [700, 200]].map(([x, y]) => ({ x, y, n: 0 }));
+const net = document.getElementById("net");
+
+// The client comes from the same server as the world. Like join(), use TLS for everything but local addresses.
+const server = new URLSearchParams(location.search).get("server") || "localhost:8080";
+const local = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(server);
+net.textContent = "(connecting)";
+const { join, smooth, topicFromURL } = await import(`${local ? "http" : "https"}://${server}/skwer.js`)
+  .catch((e) => { net.textContent = `(cannot reach ${server})`; throw e; });
+
+// Shared: box/0..5 { x, y, n: times delivered }, cat { x, y, tx, ty }, lamp (boolean), player/<id> { x, y }.
+// The delivered count is the sum of all n, so moving a delivered box and counting it are one write.
+const w = join(`${server}/${topicFromURL("depot")}`);
+w.on("status", (s) => { net.textContent = s === "live" ? "" : `(${s})`; });
+addEventListener("hashchange", () => { if (topicFromURL("depot") !== w.topic) location.reload(); });
+
+const me = { x: 400, y: 250, carrying: null };
+let placing = null; // { id, x, y } of a box that I put down, until the server has confirmed it
+const lastHeldByMe = new Set(); // ids of boxes that nobody else has held since me
+const boxKey = (id) => `box/${id}`;
+
+const keys = new Set();
+let spaceQueue = Promise.resolve(); // claiming takes a moment; a second press waits for the first
+addEventListener("keydown", (e) => {
+  keys.add(e.code);
+  if (e.repeat) return;
+  if (e.code === "Space") spaceQueue = spaceQueue.then(() => me.carrying === null ? pickUp() : drop()).catch(console.warn);
+  if (e.code === "KeyL" && w.status !== "offline") w.update("lamp", (on) => !on).catch(console.warn);
+});
+addEventListener("keyup", (e) => keys.delete(e.code));
+
+async function pickUp() {
+  const from = { x: me.x, y: me.y };
+  const near = (id) => {
+    const b = w.get(boxKey(id));
+    return b && Math.hypot(b.value.x - from.x, b.value.y - from.y) < 36;
+  };
+  for (const id of BOXES.keys()) {
+    if (w.status !== "live") return;
+    const { owner, mine } = w.get(boxKey(id)) ?? {};
+    // A box that I released a moment ago still counts as mine until the server has confirmed it.
+    if (!near(id) || (owner && !mine) || !(await w.claim(boxKey(id)))) continue;
+    if (near(id)) { me.carrying = id; lastHeldByMe.add(id); return; }
+    w.release(boxKey(id)); // somebody carried it away while we asked
+  }
+}
+
+async function drop() {
+  if (w.status !== "live") return; // keep holding it: the box may no longer be ours when we are back
+  const id = me.carrying, key = boxKey(id), { x, y } = me;
+  let change = { x, y };
+  if (x > ZONE.x && y > ZONE.y && x < ZONE.x + ZONE.w && y < ZONE.y + ZONE.h)
+    change = { x: 60 + Math.random() * 500, y: 60 + Math.random() * 380, n: w.get(key).value.n + 1 };
+  me.carrying = null;
+  placing = { id, x, y };
+  await writeMyBox(key, () => change);
+  placing = null;
+  if (w.get(key)?.mine) w.release(key);
+}
+
+// Not w.set(): a set that is stuck in a dying connection is sent when the connection is back, even if the box has
+// been lost to somebody else by then, and would move their box. An update is dropped in that case.
+function writeMyBox(key, change) {
+  return w.update(key, (box) => {
+    const fields = box && w.get(key)?.mine && change();
+    return fields ? { ...box, ...fields } : undefined;
+  }).catch(console.warn);
+}
+
+// Takes the box along, at most 15 times a second and one write at a time.
+let moving = false, movedAt = 0;
+async function moveMyBox() {
+  const id = me.carrying, key = boxKey(id), { x, y } = w.get(key).value;
+  if (moving || performance.now() - movedAt < 66 || (x === me.x && y === me.y)) return;
+  moving = true;
+  movedAt = performance.now();
+  await writeMyBox(key, () => me.carrying === id && { x: me.x, y: me.y });
+  moving = false;
+}
+
+// One window moves the cat. Its frames stop when it is hidden, so it hands the cat over then.
+let askingForCat = false, worldExists = false;
+async function claimCat() {
+  askingForCat = true;
+  await w.claim("cat").catch(() => false);
+  askingForCat = false;
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden && w.get("cat")?.mine) w.release("cat"); });
+
+function update(dt) {
+  const dx = keys.has("ArrowRight") - keys.has("ArrowLeft"), dy = keys.has("ArrowDown") - keys.has("ArrowUp");
+  me.x = Math.max(14, Math.min(786, me.x + dx * 220 * dt));
+  me.y = Math.max(14, Math.min(486, me.y + dy * 220 * dt));
+  if (me.carrying !== null && !w.get(boxKey(me.carrying))?.mine) me.carrying = null; // lost in a long disconnection
+
+  if (w.status !== "live") return; // what is written offline would overwrite newer values later
+  const sent = w.me.value;
+  if (sent?.x !== me.x || sent?.y !== me.y) w.me.set({ x: me.x, y: me.y });
+  if (me.carrying !== null) moveMyBox();
+
+  const cat = worldExists && !document.hidden && w.get("cat");
+  if (!cat) return;
+  if (cat.mine) w.set("cat", catStep(cat.value, dt));
+  else if (!cat.owner && !askingForCat) claimCat();
+}
+
+function catStep({ x, y, tx, ty }, dt) {
+  const d = Math.hypot(tx - x, ty - y);
+  if (d < 4) return { tx: 40 + Math.random() * 720, ty: 40 + Math.random() * 420 };
+  return { x: x + ((tx - x) / d) * 90 * dt, y: y + ((ty - y) / d) * 90 * dt };
+}
+
+// Everything on the screen. draw() and debug() both use it.
+function view() {
+  const boxes = [];
+  let delivered = 0;
+  for (const id of BOXES.keys()) {
+    const box = w.get(boxKey(id));
+    if (!box) continue;
+    if (box.owner && !box.mine) lastHeldByMe.delete(id);
+    delivered += box.value.n;
+    let at = smooth(w, boxKey(id));
+    // smooth() lags behind. A box that I put down must not step back, and a delivered one jumps and does not glide.
+    if (lastHeldByMe.has(id) || at.n !== box.value.n) at = box.value;
+    if (id === me.carrying) at = me;
+    else if (id === placing?.id) at = placing;
+    boxes.push({ id, x: at.x, y: at.y });
+  }
+  const others = w.list("player/*").filter((p) => !p.mine).map((p) => smooth(w, p.key)).map(({ x, y }) => ({ x, y }));
+  const cat = smooth(w, "cat");
+  return { me, others, boxes, cat: cat && { x: cat.x, y: cat.y }, lamp: w.get("lamp")?.value ?? false, delivered };
+}
+
+function disc(color, x, y, r) { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
+function draw() {
+  const { others, boxes, cat, lamp, delivered } = view();
+  g.fillStyle = lamp ? "#5A6B8C" : "#1D2740"; g.fillRect(0, 0, 800, 500);
+  g.strokeStyle = "#FFD23F"; g.lineWidth = 3; g.strokeRect(ZONE.x, ZONE.y, ZONE.w, ZONE.h);
+  for (const b of boxes) { g.fillStyle = "#C98B4E"; g.fillRect(b.x - 13, b.y - 13, 26, 26); }
+  if (cat) disc("#E4E4E4", cat.x, cat.y, 8);
+  for (const o of others) disc("#4DA3FF", o.x, o.y, 14);
+  disc("#FF6B2C", me.x, me.y, 14);
+  document.getElementById("count").textContent = delivered;
+}
+
+let last = performance.now();
+requestAnimationFrame(function frame(t) {
+  update(Math.min(0.05, Math.max(0, t - last) / 1000)); last = t;
+  draw();
+  requestAnimationFrame(frame);
+});
+
+// What this window currently shows. Used by tests.
+window.game = { debug: () => structuredClone(view()) };
+
+// The first visitor creates the depot, later ones find it. A failed update means somebody else already uses the thing.
+await w.ready.catch((e) => { net.textContent = `(${e.message})`; throw e; });
+await Promise.allSettled([
+  ...BOXES.map((box, id) => w.update(boxKey(id), (old) => (old === undefined ? box : undefined))),
+  w.update("cat", (old) => (old === undefined ? { x: 400, y: 60, tx: 400, ty: 60 } : undefined)),
+]);
+worldExists = true;
+</script>
+</html>

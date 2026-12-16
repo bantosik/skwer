@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>The yard</title>
+<style>body { margin: 0; background: #16213E; color: #fff; font: 600 16px system-ui; overflow: hidden } p { position: fixed; margin: 12px; text-shadow: 0 1px 3px #000 }</style>
+<p>Arrows walk. Run into the ball to kick it. E takes or leaves a cart. F shoots paint. N switches day and night. Goals: <b id="score">0</b></p>
+<script type="module">
+import * as THREE from "./three.module.min.js";
+import { join, smooth } from "./skwer.js";
+
+const server = new URLSearchParams(location.search).get("server") ?? "localhost:8080";
+const w = join(`${server}/${location.hash.slice(1)}`);
+await w.ready;
+
+const SIZE = 20;                                   // the yard is 40 x 40, walls at +-20
+const GOAL = { x: 4, z: -18.5 };                   // behind this line, between -4 and 4
+const me = { x: 0, z: 8, rot: Math.PI, driving: null };
+// ball   { x, z, vx, vz, t, id, goals }: the last kick. Every window computes the same roll from it.
+// cart/n { x, z, rot }, claimed by the driver.   shot/n { x, z, dx, dz, t }: flies, then is paint on the wall.
+await Promise.all([
+  w.update("ball", (old) => (old ? undefined : { x: 0, z: 0, vx: 0, vz: 0, t: 0, id: "new", goals: 0 })),
+  ...[-10, 10].map((x, i) => w.update(`cart/${i}`, (old) => (old ? undefined : { x, z: 6, rot: 0 }))),
+]);
+
+const keys = new Set();
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("keydown", (e) => {
+  keys.add(e.code);
+  if (e.repeat) return;
+  if (e.code === "KeyE") useCart();
+  if (e.code === "KeyF") shoot();
+  if (e.code === "KeyN") w.update("night", (on) => !on);
+});
+
+let shotCount = 0;
+function shoot() {
+  w.set(`shot/${w.id}-${++shotCount}`, { x: me.x, z: me.z, dx: Math.sin(me.rot), dz: Math.cos(me.rot), t: w.now() });
+  const old = w.list("shot/*").sort((a, b) => a.value.t - b.value.t);
+  for (const s of old.slice(0, -40)) w.delete(s.key);
+}
+function shotNow({ x, z, dx, dz, t }) {
+  const wall = (p, d) => (d ? (SIZE * Math.sign(d) - p) / d : Infinity), end = Math.min(wall(x, dx), wall(z, dz));
+  const way = Math.max(0, (w.now() - t) / 1000) * 24;
+  return { x: x + dx * Math.min(way, end), z: z + dz * Math.min(way, end), flying: way < end };
+}
+
+let asking = false;
+async function useCart() {
+  if (me.driving) { w.release(me.driving); me.driving = null; return; }
+  const cart = w.list("cart/*").find((c) => !c.owner && Math.hypot(c.value.x - me.x, c.value.z - me.z) < 2.5);
+  if (!cart || asking) return;
+  asking = true;
+  if (await w.claim(cart.key).catch(() => false)) { me.driving = cart.key; ({ x: me.x, z: me.z } = w.get(cart.key).value); }
+  asking = false;
+}
+
+let roll = { id: null };
+function ballNow() {
+  const b = w.get("ball").value, now = w.now();
+  if (roll.id !== b.id) roll = { ...b };
+  while (roll.t + 16 <= now && (roll.vx || roll.vz)) {
+    const dt = 0.016, drag = Math.exp(-1.3 * dt);
+    roll.t += 16; roll.vx *= drag; roll.vz *= drag;
+    if (Math.hypot(roll.vx, roll.vz) < 0.15) roll.vx = roll.vz = 0;
+    roll.x += roll.vx * dt; roll.z += roll.vz * dt;
+    if (Math.abs(roll.x) > SIZE - 0.6) { roll.x = clamp(roll.x, SIZE - 0.6); roll.vx *= -0.7; }
+    if (Math.abs(roll.z) > SIZE - 0.6) { roll.z = clamp(roll.z, SIZE - 0.6); roll.vz *= -0.7; }
+    if (roll.z < GOAL.z && Math.abs(roll.x) < GOAL.x) {
+      roll.vx = roll.vz = roll.x = roll.z = 0;
+      const { id } = roll;                         // every window reports the goal, the first report counts
+      w.update("ball", (now) => (now.id === id ? { x: 0, z: 0, vx: 0, vz: 0, t: 0, id: id + "+", goals: now.goals + 1 } : undefined)).catch(() => {});
+    }
+  }
+  return roll;
+}
+
+const clamp = (v, m) => Math.max(-m, Math.min(m, v));
+function update(dt) {
+  if (me.driving && !w.get(me.driving)?.mine) me.driving = null;
+  const dx = keys.has("ArrowRight") - keys.has("ArrowLeft"), dz = keys.has("ArrowDown") - keys.has("ArrowUp");
+  if (dx || dz) {
+    const speed = (me.driving === null ? 6 : 11) * dt / Math.hypot(dx, dz);
+    me.rot = Math.atan2(dx, dz);
+    me.x = clamp(me.x + dx * speed, SIZE - 1);
+    me.z = clamp(me.z + dz * speed, SIZE - 1);
+    if (me.driving) w.set(me.driving, { x: me.x, z: me.z, rot: me.rot });
+  }
+  if (w.me.value?.x !== me.x || w.me.value?.z !== me.z || w.me.value?.driving !== me.driving) w.me.set({ ...me });
+
+  const ball = ballNow(), bx = ball.x - me.x, bz = ball.z - me.z, near = Math.hypot(bx, bz);
+  if (near < 1.2) w.set("ball", { x: ball.x, z: ball.z, vx: (bx / (near || 1)) * 10, vz: (bz / (near || 1)) * 10, t: w.now(), id: Math.random().toString(36) });
+}
+
+/** Everything on the screen, used by draw() and debug(). */
+function view() {
+  const paint = w.list("shot/*").map((s) => shotNow(s.value));
+  return {
+    me, others: w.list("player/*").filter((p) => !p.mine).map((p) => smooth(w, p.key)),
+    ball: ballNow(), carts: [0, 1].map((id) => ({ id, ...smooth(w, `cart/${id}`) })),
+    lift: { y: 2.5 + 2.5 * Math.sin((w.now() / 1000) * 0.8) },
+    shots: paint.filter((p) => p.flying), splats: paint.filter((p) => !p.flying),
+    score: w.get("ball").value.goals, night: !!w.shared.get("night"),
+  };
+}
+
+// ---- drawing ----
+const renderer = new THREE.WebGLRenderer();
+document.body.append(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
+const resize = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
+addEventListener("resize", resize); resize();
+const sky = new THREE.HemisphereLight("#ffffff", "#556655", 2.4), sun = new THREE.DirectionalLight("#ffffff", 1.5);
+sun.position.set(8, 20, 12); scene.add(sky, sun);
+const mesh = (geometry, color) => { const m = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color })); scene.add(m); return m; };
+const box = (color, w, h, d, x, y, z) => { const m = mesh(new THREE.BoxGeometry(w, h, d), color); m.position.set(x, y, z); return m; };
+box("#7FB069", 40, 0.2, 40, 0, -0.1, 0);
+for (const [w, d, x, z] of [[41, 0.5, 0, -20.2], [41, 0.5, 0, 20.2], [0.5, 41, -20.2, 0], [0.5, 41, 20.2, 0]]) box("#D9C9A8", w, 2.4, d, x, 1.2, z);
+box("#FFFFFF", 8, 0.05, 1.5, 0, 0.03, -19.2);
+const person = (color) => { const m = mesh(new THREE.CapsuleGeometry(0.5, 0.9, 4, 10), color); m.position.y = 1; return m; };
+const meMesh = person("#FF6B2C");
+const ballMesh = mesh(new THREE.IcosahedronGeometry(0.6, 2), "#FFFFFF");
+const cartMeshes = [0, 1].map(() => box("#4D6CFA", 1.8, 0.8, 2.8, 0, 0.5, 0));
+const liftMesh = box("#8D6A9F", 4, 0.4, 4, 14, 0, -12);
+const pool = (color, r, y = 1.2) => { const list = []; return (items) => {
+  while (list.length < items.length) list.push(mesh(r === 0.5 ? new THREE.CapsuleGeometry(0.5, 0.9, 4, 10) : new THREE.SphereGeometry(r, 10, 8), color));
+  list.forEach((m, i) => { m.visible = i < items.length; if (m.visible) m.position.set(items[i].x, y, items[i].z); });
+}; };
+const drawShots = pool("#E83F6F", 0.2), drawSplats = pool("#E83F6F", 0.6), drawOthers = pool("#FFD23F", 0.5, 1);
+
+function draw() {
+  const { others, ball, carts, lift, shots, splats, score, night } = view();
+  scene.background = new THREE.Color(night ? "#16213E" : "#A8D8EA");
+  sky.intensity = night ? 0.6 : 2.4; sun.intensity = night ? 0.2 : 1.5;
+  meMesh.position.set(me.x, me.driving === null ? 1 : 1.7, me.z);
+  ballMesh.position.set(ball.x, 0.6, ball.z);
+  carts.forEach((c, i) => { cartMeshes[i].position.set(c.x, 0.5, c.z); cartMeshes[i].rotation.y = c.rot; });
+  liftMesh.position.y = lift.y + 0.2;
+  drawShots(shots); drawSplats(splats); drawOthers(others);
+  camera.position.set(me.x * 0.7, 15, me.z * 0.7 + 17); camera.lookAt(me.x * 0.7, 0, me.z * 0.7);
+  document.getElementById("score").textContent = score;
+  renderer.render(scene, camera);
+}
+
+const start = performance.now();
+let last = start;
+renderer.setAnimationLoop((t) => {
+  update(Math.min(0.05, Math.max(0, t - last) / 1000)); last = t;
+  draw();
+});
+
+// What this window currently shows. Used by tests.
+const xz = ({ x, z }) => ({ x, z });
+window.game = {
+  debug: () => { const v = view(); for (const k of ["others", "shots", "splats"]) v[k] = v[k].map(xz); return structuredClone({ ...v, ball: xz(v.ball) }); },
+};
+</script>
+</html>
