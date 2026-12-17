@@ -78,8 +78,8 @@ Durable id of this browser profile, empty until `ready`. All tabs share it. Gues
 key pairs `p_`. Use it to recognise a returning player:
 
 ```js run
-import { join } from "./skwer.js";
-const w = join("localhost:8080/api-player");
+import { join, gameTopic } from "./skwer.js";
+const w = join(`localhost:8080/${gameTopic("docs")}`); // a new secret world
 await w.ready;
 const key = `save/${w.player}`;
 await w.update(key, (old) => ({ visits: (old?.visits ?? 0) + 1 }));
@@ -89,7 +89,7 @@ w.leave();
 
 ### `w.topic`
 
-The topic, as given to `join`.
+The topic, as given to `join`. It is the key to the world: do not print, log or send it anywhere.
 
 ### `w.status`
 
@@ -111,8 +111,9 @@ across days and server restarts, so it can be stored in entities. Use it for tim
 formula:
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/api-now"), b = join("localhost:8080/api-now");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a.ready, b.ready]);
 a.shared.set("round-ends", a.now() + 60_000);
 Math.round((b.shared.get("round-ends") - b.now()) / 1000); // => 60
@@ -184,8 +185,8 @@ Otherwise the new value replaces the old one. Refused when someone else owns the
 | `hz` | server tick, about 15 | Most sends per second for this key. The last value is always sent. |
 
 ```js run
-import { join } from "./skwer.js";
-const w = join("localhost:8080/api-set");
+import { join, gameTopic } from "./skwer.js";
+const w = join(`localhost:8080/${gameTopic("docs")}`); // a new secret world
 await w.ready;
 w.set("lamp", { on: true, color: "red" });
 w.set("lamp", { color: "blue" });
@@ -205,8 +206,9 @@ setting local variables. While offline `update` waits for the connection. Return
 Rejects if someone else owns the entity and `fn` wants to change it, or if the connection was lost for so long that the result is unknown.
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/api-update"), b = join("localhost:8080/api-update");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a, b].flatMap((w) => [1, 2, 3].map(() => w.update("score", (n) => (n ?? 0) + 1))));
 a.shared.get("score"); // => 6
 ```

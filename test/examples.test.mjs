@@ -1,9 +1,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { startServer, until, sleep, root } from "./lib.mjs";
+import { writeFileSync } from "node:fs";
+import { startServer, until, sleep, root, tmp } from "./lib.mjs";
 import { chrome, page } from "./browser.mjs";
-import { join } from "../client/dist/skwer.js";
+import { join, gameTopic } from "../client/dist/skwer.js";
 
 let srv, br;
 before(async () => { srv = await startServer(["--grace", "1s"]); br = await chrome(); });
@@ -100,8 +101,12 @@ test("town: the same car at the same moment, a ride seen by the other, the car s
 });
 
 test("npc: one process moves it, another takes over", async () => {
-  const go = () => { const p = spawn("node", [root + "examples/npc.mjs", `${srv.host}/n1`]); p.out = ""; p.stdout.on("data", (d) => (p.out += d)); return p; };
-  const ps = [go(), go()], w = join(`${srv.host}/n1`);
+  const topic = gameTopic("npc"), env = tmp() + "/world.env"; // as the file says: the topic is in a file, not an argument
+  writeFileSync(env, `SKWER_WORLD=${srv.host}/${topic}\n`, { mode: 0o600 });
+  const args = ["--env-file=" + env, root + "examples/npc.mjs"];
+  assert.ok(!args.join(" ").includes(topic));
+  const go = () => { const p = spawn("node", args); p.out = ""; p.stdout.on("data", (d) => (p.out += d)); return p; };
+  const ps = [go(), go()], w = join(`${srv.host}/${topic}`);
   await until(() => w.get("npc/dog")?.owner, "dog"); await sleep(400);
   const i = ps.findIndex((p) => p.out); assert.equal(ps.filter((p) => p.out).length, 1);
   ps[i].kill("SIGKILL");

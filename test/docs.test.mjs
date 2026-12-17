@@ -96,8 +96,8 @@ test("CONFIG.md holds the real options", () => {
 
 test("every flag named in the documents exists", () => {
   const real = new Set([...docs["CONFIG.md"].matchAll(/^\| `(--[a-z-]+)`/gm)].map((m) => m[1]));
-  // In a line that runs docker or caddy, only what follows `serve` is ours.
-  const ours = (t) => t.split("\n").map((l) => (/\b(docker|caddy) /.test(l) ? l.split(/ serve\b/).slice(1).join(" ") : l)).join("\n");
+  // In a line that runs docker, caddy or node, only what follows `serve` is ours.
+  const ours = (t) => t.split("\n").map((l) => (/\b(docker|caddy|node) /.test(l) ? l.split(/ serve\b/).slice(1).join(" ") : l)).join("\n");
   for (const [f, t] of Object.entries(docs)) for (const m of ours(t).matchAll(/(?<![\w-])--[a-z][a-z-]+/g)) assert.ok(real.has(m[0]), `${f}: ${m[0]}`);
 });
 
