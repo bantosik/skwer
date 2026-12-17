@@ -593,7 +593,7 @@ class WorldImpl implements World {
         this.clock(m.now, performance.now() - m.c);
         return;
       case "err":
-        if (["server_full", "topic_full", "shutting_down", "storage"].includes(m.code) && this.id) return; // keep retrying
+        if (["server_full", "topic_full", "address_full", "shutting_down", "storage"].includes(m.code) && this.id) return; // keep retrying
         this.closed = true;
         this.setStatus("offline");
         console.error(`skwer: refused: ${m.code}: ${m.msg}`);

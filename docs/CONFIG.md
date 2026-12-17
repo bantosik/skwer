@@ -23,11 +23,13 @@ Durations look like `500ms`, `10s`, `1h`.
 | `--data` | `SKWER_DATA` | `./data` | Directory for saved worlds, one file per topic. Empty string keeps everything in memory only. |
 | `--grace` | `SKWER_GRACE` | `10s` | How long a dropped client keeps its id, claims and session entities. A clean leave has no grace. |
 | `--host` | `SKWER_HOST` | `""` | Public host name (with port if not 443/80) that clients connect to. Set it when a reverse proxy changes the Host header. Empty uses the Host header. |
+| `--ip-conns` | `SKWER_IP_CONNS` | `50` | Connections from one address at once, over all topics. An IPv6 address counts with its whole /64 network. Players behind one router share it, so raise it for a school or an event. |
 | `--max-entities` | `SKWER_MAX_ENTITIES` | `10000` | Entities per topic. |
 | `--max-peers` | `SKWER_MAX_PEERS` | `100` | Clients per topic. |
 | `--max-topics` | `SKWER_MAX_TOPICS` | `1000` | Topics in memory at once. A topic leaves memory when its last client does. |
 | `--max-value` | `SKWER_MAX_VALUE` | `16384` | Largest entity value or event payload, in bytes of JSON. |
 | `--origins` | `SKWER_ORIGINS` | `*` | Comma-separated page origins allowed to connect, for example https://my.game. * allows any. |
+| `--proxies` | `SKWER_PROXIES` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | Comma-separated addresses or networks of your reverse proxies. For a connection from one of them, the client's address is read from X-Forwarded-For. Empty trusts nobody. |
 | `--rate` | `SKWER_RATE` | `200` | Messages per second accepted from one client. Short bursts of twice as many are fine. |
 | `--save` | `SKWER_SAVE` | `5s` | How often changed worlds are written to disk. A crash can lose up to this much. |
 | `--tick` | `SKWER_TICK` | `66ms` | How often changes are sent to clients. It is also the default send interval of the client. |
@@ -154,18 +156,34 @@ skwer.example {
 }
 ```
 
-With nginx pass the host and the upgrade, or set `--host skwer.example`:
+Caddy adds `X-Forwarded-For` by itself. With nginx pass the host, the upgrade and the client's address, or set
+`--host skwer.example`:
 
 ```text
 location / {
     proxy_pass http://localhost:8080;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_read_timeout 60s;
 }
 ```
+
+## Connections per address
+
+One address can hold `--ip-conns` connections at once, over all topics: 50 by default. Every open game tab is one
+connection. An IPv6 address counts with its whole /64 network, because one household usually gets one. Over the limit the
+client is refused with `address_full`; one that was already in a world keeps trying until a connection is free.
+Players behind one router, as in a school or at an event, share an address: raise the limit there.
+
+Behind a reverse proxy every connection comes from the proxy. For a connection from an address in `--proxies` the client's
+address is read from `X-Forwarded-For` instead, from the right, skipping the proxies. The default trusts loopback and
+private networks, which covers a proxy on the same machine or in the same Docker network. If your proxy is elsewhere, name
+it: `--proxies 203.0.113.7`. If clients can reach the server from a private network without a proxy, they can claim any
+address in that header: set `--proxies ""`, or only the proxy's address. A proxy that does not send the header, such as
+nginx without the line above, makes all players one address.
 
 ## Testing with a phone
 
@@ -176,7 +194,9 @@ Start the server on the computer, find its LAN address, for example `192.168.1.2
 ## Before opening it to strangers
 
 - Anyone who can reach the server can create topics, unless it runs with `--closed`.
-- There is no limit on connections per address, also with `--closed`.
+- One address can hold `--ip-conns` connections. Behind a proxy that only works if `--proxies` names it and it sends
+  `X-Forwarded-For`, see [Connections per address](#connections-per-address). There is no limit on how fast an address
+  connects.
 - Use HTTPS. Without it, codes and the admin token can be read on the way.
 - `--origins` stops other web pages from using your server. It does not stop programs, which can send any origin.
 - Everyone in a topic can change or delete everything that is not owned.

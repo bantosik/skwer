@@ -544,6 +544,21 @@ class Hub(val cfg: Config) {
     private var closed = false // stopping
     val conns = AtomicLong()
     val lost = AtomicLong() // worlds that could not be written before the server stopped
+    private val perAddress = java.util.concurrent.ConcurrentHashMap<String, Int>() // open connections by addressKey
+
+    /** Counts a connection from an address, unless it has --ip-conns already. */
+    fun takeSlot(from: String): Boolean {
+        var ok = false
+        perAddress.compute(from) { _, n ->
+            ok = (n ?: 0) < cfg.ipConns
+            if (ok) (n ?: 0) + 1 else n
+        }
+        return ok
+    }
+
+    fun freeSlot(from: String) {
+        perAddress.computeIfPresent(from) { _, n -> if (n <= 1) null else n - 1 }
+    }
 
     class Got(val topic: Topic?, val code: String = "", val msg: String = "")
 

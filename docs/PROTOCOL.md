@@ -59,7 +59,8 @@ A client whose socket is busy gets no tick until it is free, and then the newest
 So it can miss intermediate values but never falls behind.
 
 Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`, `unknown_topic` (closed server, no valid code). A page from a forbidden origin does not get this far:
-it is refused with HTTP 403. Temporary ones, worth retrying: `topic_full`, `server_full`, `shutting_down`, `storage`.
+it is refused with HTTP 403. Temporary ones, worth retrying: `topic_full`, `server_full`, `address_full`, `shutting_down`, `storage`.
+`address_full` (the address has `--ip-conns` connections open) comes instead of the `challenge`, right after the upgrade.
 
 Reasons in `res`: `owned`, `reserved`, `conflict`, `too_big`, `full`, `quota`, `rate`, `bad_key`, `bad_value`, `bad_message`.
 

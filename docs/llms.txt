@@ -383,6 +383,7 @@ Events are not stored. Whoever is offline or joins later does not get them.
 | A thing slides across the map when it should teleport | `smooth` without `snap` |
 | `Failed to resolve module` or a CORS error for `skwer.js` | The file is not next to the page, or the page was opened from `file://`. Serve the folder. |
 | `refused: unknown_topic` | The server is closed and the topic does not end in a valid code. |
+| `refused: address_full` | Too many tabs or players from one address, see `--ip-conns` in /docs/CONFIG.md |
 | Two windows do not see each other | Different topic or server. Open the second window with the first one's Copy link, do not retype or print the topic. |
 | The world is empty after everyone left | Server runs with `--data ""` (then `/health` says `"saves":false`), or the entity has `life: "session"` |
 | Phone cannot connect to the dev machine | Use the machine's LAN address in `join`, see /docs/CONFIG.md |

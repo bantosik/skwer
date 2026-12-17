@@ -453,6 +453,47 @@ test("a client that sends one byte now and then is cut off", { timeout: 20_000 }
   assert.ok(frame > 9 && frame < 13, `hello frame: closed after ${frame} s`); // 10 s for the hello
 });
 
+test("one address can hold --ip-conns connections, and a place frees when one leaves", async () => {
+  const s = await startServer(["--ip-conns", "2"]), t = topic();
+  const a = join(`${s.host}/${t}`), b = join(`${s.host}/${t}`);
+  await Promise.all([a.ready, b.ready]);
+  const c = join(`${s.host}/${t}`);
+  await assert.rejects(c.ready, /address_full/);
+  a.leave();
+  await until(async () => { const d = join(`${s.host}/${t}`); return d.ready.then(() => (d.leave(), true), () => false); }, "a free place");
+  b.leave(); await s.stop();
+});
+
+test("behind a trusted proxy the client's address comes from X-Forwarded-For", async () => {
+  /** Upgrades with the given X-Forwarded-For and resolves with the first message and the open socket. */
+  const first = (port, xff) => new Promise((done) => {
+    const s = net.connect(port, "127.0.0.1"); let buf = Buffer.alloc(0), upgraded = false;
+    s.on("error", () => {});
+    s.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (!upgraded) { const i = buf.indexOf("\r\n\r\n"); if (i < 0) return; upgraded = true; buf = buf.subarray(i + 4); }
+      if (buf.length >= 2 && buf.length >= 2 + (buf[1] & 0x7f)) done({ t: JSON.parse(buf.subarray(2, 2 + (buf[1] & 0x7f))).t + (buf.includes("address_full") ? ":address_full" : ""), s });
+    });
+    s.write(`GET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n` +
+      `Sec-WebSocket-Key: ${Buffer.alloc(16, 1).toString("base64")}\r\nX-Forwarded-For: ${xff}\r\n\r\n`);
+  });
+  const s = await startServer(["--ip-conns", "1"]), open = []; // the test connects from 127.0.0.1, a trusted proxy by default
+  const expect = async (xff, want) => { const r = await first(s.port, xff); open.push(r.s); assert.equal(r.t, want, xff); };
+  await expect("203.0.113.5", "challenge");
+  await expect("198.51.100.1, 203.0.113.5", "err:address_full"); // what the client wrote on the left does not count
+  await expect("203.0.113.6", "challenge");
+  await expect("2001:db8::1", "challenge");
+  await expect("2001:db8::2", "err:address_full"); // the same /64
+  await expect("2001:db8:0:1::1", "challenge");
+  for (const x of open) x.destroy();
+  await s.stop();
+  const direct = await startServer(["--ip-conns", "1", "--proxies", ""]); // nobody trusted: the header is ignored
+  const one = await first(direct.port, "203.0.113.5"), two = await first(direct.port, "203.0.113.6");
+  assert.deepEqual([one.t, two.t], ["challenge", "err:address_full"]);
+  one.s.destroy(); two.s.destroy(); await direct.stop();
+  await assert.rejects(startServer(["--proxies", "10.0.0.0/99"]), /server start/);
+});
+
 test("health tells whether worlds are saved", async () => {
   assert.equal((await (await fetch(srv.http + "/health")).json()).saves, false);
 });

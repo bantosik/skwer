@@ -41,7 +41,8 @@ are type-checked, and an option, call, message or error that is missing from the
 - Clients are trusted about what they own. There is no item ledger yet, so nothing here is safe to trade or to rank.
 - `w.player` identifies a browser, but there are no roles or bans inside a world.
 - One process per server. For strangers run it with `--closed`, see [docs/CONFIG.md](docs/CONFIG.md#closed-server): then only codes
-  you made open a world. There is no limit on connections per address yet.
+  you made open a world. One address can hold `--ip-conns` connections, see
+  [docs/CONFIG.md](docs/CONFIG.md#connections-per-address).
 
 ## Licence
 
