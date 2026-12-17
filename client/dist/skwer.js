@@ -558,7 +558,7 @@ class WorldImpl {
                 this.clock(m.now, performance.now() - m.c);
                 return;
             case "err":
-                if (["server_full", "topic_full", "shutting_down", "storage"].includes(m.code) && this.id)
+                if (["server_full", "topic_full", "address_full", "shutting_down", "storage"].includes(m.code) && this.id)
                     return; // keep retrying
                 this.closed = true;
                 this.setStatus("offline");
