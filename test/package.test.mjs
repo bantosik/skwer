@@ -1,4 +1,4 @@
-// What `npm install skwer` brings into a game: one module, nothing else to trust.
+// What `npm install @skwer/client` brings into a game: one module, nothing else to trust.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
