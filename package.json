@@ -19,9 +19,10 @@
     "client/dist"
   ],
   "scripts": {
-    "build": "tsc -p client && npm run docs && go build -o bin/skwer .",
+    "build": "tsc -p client && npm run server && npm run docs && npm run server",
+    "server": "cd kotlin && ./gradlew -q jar && cd .. && mkdir -p bin && cp kotlin/build/libs/skwer.jar kotlin/skwer bin/",
     "docs": "node docs/generate.mjs",
-    "test": "npm run build && go vet . && node --test --test-concurrency=1 --test-timeout=120000 test/*.test.mjs && node experiment/2d/check.mjs experiment/2d/reference && node experiment/3d/check.mjs experiment/3d/reference",
+    "test": "npm run build && node --test --test-concurrency=1 --test-timeout=120000 test/*.test.mjs && node experiment/2d/check.mjs experiment/2d/reference && node experiment/3d/check.mjs experiment/3d/reference",
     "check:2d": "node experiment/2d/check.mjs",
     "check:3d": "node experiment/3d/check.mjs"
   },

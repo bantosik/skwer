@@ -6,6 +6,9 @@ skwer serve --addr :9000 --data /var/lib/skwer
 SKWER_ADDR=:9000 skwer serve
 ```
 
+`bin/skwer` is made by `npm run server` and needs Java 21 or newer. Without Java, use the container, see
+[Running in a container](#running-in-a-container).
+
 A flag wins over its environment variable. An invalid value stops the start with an error.
 Durations look like `500ms`, `10s`, `1h`.
 
@@ -13,6 +16,10 @@ Durations look like `500ms`, `10s`, `1h`.
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
 | `--addr` | `SKWER_ADDR` | `:8080` | Address to listen on. |
+| `--admin-token` | `SKWER_ADMIN_TOKEN` | `""` | Secret for the admin API, at least 16 characters. Prefer the environment variable: flags are visible to other programs. |
+| `--closed` | `SKWER_CLOSED` | `false` | Only open topics that end in a code made through the admin API. Needs --admin-token. |
+| `--code-bytes` | `SKWER_CODE_BYTES` | `5242880` | Size of all worlds of a code together, in bytes, unless the code says otherwise. |
+| `--code-peers` | `SKWER_CODE_PEERS` | `20` | Clients per code, over all its worlds, unless the code says otherwise. |
 | `--data` | `SKWER_DATA` | `./data` | Directory for saved worlds, one file per topic. Empty string keeps everything in memory only. |
 | `--grace` | `SKWER_GRACE` | `10s` | How long a dropped client keeps its id, claims and session entities. A clean leave has no grace. |
 | `--host` | `SKWER_HOST` | `""` | Public host name (with port if not 443/80) that clients connect to. Set it when a reverse proxy changes the Host header. Empty uses the Host header. |
@@ -33,8 +40,9 @@ Durations look like `500ms`, `10s`, `1h`.
 | `/ws` | The protocol |
 | `/skwer.js`, `/skwer.d.ts` | Client and its types, to download into your game. Any page may also import them. |
 | `/llms.txt`, `/docs/API.md`, `/docs/PROTOCOL.md`, `/docs/CONFIG.md` | This documentation |
+| `/admin/codes` | Only with `--closed`, see below |
 | `/examples/` | Example games |
-| `/health` | `{"ok":true,"version","saves","topics","clients"}`. `saves` is false with `--data ""`. Does not name topics. |
+| `/health` | `{"ok":true,"closed","version","saves","topics","clients"}`. `saves` is false with `--data ""`. Does not name topics. |
 
 ## Saved worlds
 
@@ -47,6 +55,94 @@ When a write fails, for example on a full disk, the server logs `SAVE FAILED`, k
 With `--data ""` a world is gone as soon as the last client leaves.
 
 Run one process per data directory. Two processes do not share topics.
+
+## Closed server
+
+By default anyone can open any topic. With `--closed` a topic has to end in a code that you made, such as
+`town/k3v9hq2mwx7tcp4r8bza`. Whoever has the code can play, without an account. One code works in every game: `town/CODE` and
+`coins/CODE` are two worlds.
+
+```sh
+export SKWER_ADMIN_TOKEN=$(openssl rand -hex 32)
+skwer serve --closed
+```
+
+The admin API takes the token in a header. Use it from your own machine or from a backend, never from a page.
+
+```sh
+curl -H "Authorization: Bearer $SKWER_ADMIN_TOKEN" -d '{"note":"user 17"}' http://localhost:8080/admin/codes
+curl -H "Authorization: Bearer $SKWER_ADMIN_TOKEN" http://localhost:8080/admin/codes
+curl -H "Authorization: Bearer $SKWER_ADMIN_TOKEN" -X DELETE http://localhost:8080/admin/codes/ID
+```
+
+| Call | Does |
+|---|---|
+| `POST /admin/codes` | Makes a code. Optional JSON: `note` (up to 200 bytes), `maxPeers`, `maxBytes`. Answers 201 with `id`, the `code` and its limits. **The code is shown only here**, the server keeps just its hash. |
+| `GET /admin/codes` | `{"codes":[...]}` with `id`, `note`, `created`, `maxPeers`, `maxBytes`, and what is used now: `peers`, `bytes`, `worlds`. |
+| `DELETE /admin/codes/ID` | Sends everyone away and **deletes all worlds of the code for good**. Answers 204. |
+
+Errors are JSON with `error`: 400 for a bad request, 401 without the right token, 404 for an unknown id.
+
+All worlds of a code share its limits. `maxPeers` counts connections, also dropped ones within `--grace`. `maxBytes` counts keys
+and values, and 4096 bytes for each world; players themselves are free, so people can still move when the space is used up.
+
+Codes are in `codes.json` in `--data`, their worlds in `codes/ID/`. Back them up together. Worlds from before the server was
+closed stay on disk, but nobody can open them.
+
+## Running in a container
+
+The `Dockerfile` makes a small image: the server and a Java runtime cut down to what it uses, on Alpine. It is about 26 MB to
+download, runs as user 10001, keeps its worlds in `/data` and answers on port 8080.
+
+```sh
+docker build -t skwer .
+docker run -d --name skwer -p 8080:8080 -v skwer-data:/data --restart unless-stopped skwer
+```
+
+Options are the environment variables of the table above, or flags after the image name. The command replaces `serve`, so
+repeat it: `docker run ... skwer serve --save 10s`. For a closed server keep the token in a file, not on the command line,
+where it ends up in the shell history and in `docker inspect`:
+
+```sh
+echo "SKWER_ADMIN_TOKEN=$(openssl rand -hex 32)" > skwer.env && chmod 600 skwer.env
+docker run -d --name skwer -p 8080:8080 -v skwer-data:/data --env-file skwer.env --restart unless-stopped skwer serve --closed
+```
+
+- **Stopping.** `docker stop` sends SIGTERM: the server closes every world, writes it and exits with 0. If a world cannot be
+  written it exits with 1, and `docker logs skwer` says how many. Docker kills it after 10 s; give it more with many open
+  worlds or a slow disk: `docker stop -t 60 skwer`.
+- **Health.** The image checks `/health` every 30 s, `docker ps` shows the result. Watch the log for `SAVE FAILED`.
+- **Data.** A named volume, as above, needs nothing. A folder of the host must belong to user 10001 first:
+  `sudo chown 10001 /srv/skwer`, then `-v /srv/skwer:/data`. Files are written with access for that user only.
+- **Backup.** Files are replaced whole, so copying while it runs gives whole worlds. A code made during the copy may be in
+  `codes.json` without its folder, or the other way round, which is harmless.
+  `docker run --rm -v skwer-data:/data -v "$PWD":/backup alpine tar czf /backup/skwer.tgz -C /data .`
+- **Memory.** Java takes up to 75% of the container's memory limit, so set one, for example `docker run --memory 512m ...`.
+  An idle server uses about 60 MB; how much more a world needs depends on its size.
+
+With HTTPS, Caddy in front, and no port of the server open to the outside, as `compose.yaml` next to the `Dockerfile`:
+
+```text
+services:
+  skwer:
+    build: .
+    command: ["serve", "--closed"]
+    env_file: skwer.env
+    volumes: [skwer-data:/data]
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    command: caddy reverse-proxy --from skwer.example --to skwer:8080
+    ports: ["80:80", "443:443"]
+    volumes: [caddy-data:/data]
+    restart: unless-stopped
+volumes:
+  skwer-data:
+  caddy-data:
+```
+
+`docker compose up -d` starts both. Caddy gets the certificate for `skwer.example` itself; the name has to point to the
+machine and ports 80 and 443 have to be reachable.
 
 ## Behind HTTPS
 
@@ -79,6 +175,8 @@ Start the server on the computer, find its LAN address, for example `192.168.1.2
 
 ## Before opening it to strangers
 
-- Anyone who can reach the server can create topics. There are no accounts and no limit per address.
+- Anyone who can reach the server can create topics, unless it runs with `--closed`.
+- There is no limit on connections per address, also with `--closed`.
+- Use HTTPS. Without it, codes and the admin token can be read on the way.
 - `--origins` stops other web pages from using your server. It does not stop programs, which can send any origin.
 - Everyone in a topic can change or delete everything that is not owned.

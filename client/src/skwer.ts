@@ -225,7 +225,7 @@ function guestSecret(): string {
 
 function parse(address: string): { ws: string; host: string; topic: string } {
   const m = /^(?:(wss?|https?):\/\/)?([^/]+)\/(.+)$/.exec(address);
-  if (!m) throw new TypeError(`skwer: join needs "host/topic", got ${JSON.stringify(address)}`);
+  if (!m) throw new TypeError('skwer: join needs an address "host/topic"'); // not repeated: the topic is a secret
   const [, scheme, hostPart, topic] = m as unknown as [string, string | undefined, string, string];
   if (!/^[A-Za-z0-9._/-]{1,128}$/.test(topic))
     throw new TypeError("skwer: topic must be 1-128 characters from A-Z a-z 0-9 . _ / -");

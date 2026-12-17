@@ -58,10 +58,10 @@ Ignore a change whose `ver` is lower than the one you have.
 A client whose socket is busy gets no tick until it is free, and then the newest value of everything that changed.
 So it can miss intermediate values but never falls behind.
 
-Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`. A page from a forbidden origin does not get this far:
+Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`, `unknown_topic` (closed server, no valid code). A page from a forbidden origin does not get this far:
 it is refused with HTTP 403. Temporary ones, worth retrying: `topic_full`, `server_full`, `shutting_down`, `storage`.
 
-Reasons in `res`: `owned`, `reserved`, `conflict`, `too_big`, `full`, `rate`, `bad_key`, `bad_value`, `bad_message`.
+Reasons in `res`: `owned`, `reserved`, `conflict`, `too_big`, `full`, `quota`, `rate`, `bad_key`, `bad_value`, `bad_message`.
 
 A `cas` is checked for `conflict` before `owned`.
 

@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { gameTopic, join, smooth } from "../client/dist/skwer.js";
 import { startServer, flakyProxy, until, sleep, tmp } from "./lib.mjs";
 
@@ -318,6 +318,102 @@ test("creating a thing that someone already made and took is not an error", asyn
     await make(a); await a.claim("npc/" + i);
     assert.equal((await other)?.x, 5);
   }
+});
+
+const TOKEN = "test-token-0123456789";
+async function closedServer(args = [], o = {}) {
+  const s = await startServer(["--closed", "--grace", "200ms", "--save", "50ms", ...args], { env: { SKWER_ADMIN_TOKEN: TOKEN }, ...o });
+  const admin = async (method, path = "", body, token = TOKEN) => {
+    const r = await fetch(s.http + "/admin/codes" + path, { method, headers: { authorization: "Bearer " + token }, ...(body && { body: JSON.stringify(body) }) });
+    return { status: r.status, ...(r.status === 204 ? {} : await r.json()) };
+  };
+  return Object.assign(s, { admin });
+}
+
+test("closed: only topics that end in a code open, and each game has its own world", async () => {
+  const s = await closedServer(), { status, code } = await s.admin("POST", "", { note: "user 17" });
+  assert.equal(status, 201); assert.match(code, /^[a-z2-9]{20}$/);
+  for (const t of ["free", "town/free", code + "/town", code.slice(1), "town-" + code, code + "/"]) await assert.rejects(enter(t, s.host), /unknown_topic/, t);
+  const a = await enter(gameTopic("town", code), s.host), b = await enter(gameTopic("town", ` ${code.toUpperCase()} `), s.host), c = await enter("coins/" + code, s.host);
+  a.set("x", 1);
+  await until(() => b.get("x"), "same world"); assert.equal(c.get("x"), undefined);
+  const { codes: [i] } = await s.admin("GET");
+  assert.deepEqual([i.note, i.peers, i.worlds, i.code, i.maxPeers], ["user 17", 3, 2, undefined, 20]);
+  for (const w of [a, b, c]) w.leave(); await s.stop();
+});
+
+test("closed: the admin API needs the token and a sound request, and an open server has none", async () => {
+  const s = await closedServer();
+  for (const m of ["GET", "POST"]) assert.equal((await s.admin(m, "", undefined, "wrong")).status, 401);
+  assert.equal((await fetch(s.http + "/admin/codes")).status, 401);
+  assert.equal((await s.admin("DELETE", "/x", undefined, "")).status, 401);
+  for (const bad of [{ maxPeers: 0 }, { maxBytes: -1 }, { maxPears: 3 }, { note: "x".repeat(201) }]) assert.equal((await s.admin("POST", "", bad)).status, 400);
+  assert.equal((await s.admin("DELETE", "/nope")).status, 404);
+  assert.deepEqual((await s.admin("GET")).codes, []);
+  assert.equal((await fetch(s.http + "/health").then((r) => r.json())).closed, true);
+  await s.stop();
+  assert.equal((await fetch(srv.http + "/admin/codes")).status, 404);
+  for (const [args, env] of [[["--closed"], {}], [["--closed"], { SKWER_ADMIN_TOKEN: "short" }], [[], { SKWER_ADMIN_TOKEN: TOKEN }]])
+    await assert.rejects(startServer(args, { env }), /server start/);
+});
+
+test("closed: all worlds of a code share players and space, and deleting gives space back", async () => {
+  const s = await closedServer([], { data: tmp() }), { code } = await s.admin("POST", "", { maxPeers: 2, maxBytes: 2 * 4096 + 1000 }), other = await s.admin("POST");
+  const a = await enter("town/" + code, s.host), b = await enter("coins/" + code, s.host);
+  await assert.rejects(enter("chess/" + code, s.host), /topic_full/);
+  const free = await enter("town/" + other.code, s.host);
+  const no = []; b.on("reject", (r) => no.push(r.reason));
+  const used = async () => (await s.admin("GET")).codes[0].bytes;
+  await a.update("big", () => "x".repeat(700));
+  b.set("big", "y".repeat(700));
+  await until(() => no.length === 1, "refused"); assert.deepEqual(no, ["quota"]);
+  assert.equal(b.get("big"), undefined);
+  b.me.set({ name: "z".repeat(900) }); await sleep(150);
+  assert.ok(a.status === "live" && no.length === 1, "players are free");
+  assert.equal(await used(), 4096 + 3 + 702 + 4, "a refused change costs nothing");
+  await free.update("big", () => "x".repeat(5000)); // another code is not affected
+  a.delete("big"); await until(async () => (await used()) === 4096, "space is back");
+  await b.update("big", () => "y".repeat(700));
+  b.leave(); await sleep(300);
+  (await enter("chess/" + code, s.host)).leave();
+  a.leave(); free.leave(); await s.stop();
+});
+
+test("closed: codes, worlds and use survive a restart; the code itself is not on disk", async () => {
+  const data = tmp(); let s = await closedServer([], { data });
+  const { code, id } = await s.admin("POST", "", { note: "n", maxPeers: 7 });
+  const a = await enter("town/" + code, s.host); await a.update("house", () => ({ doors: 2 })); a.leave();
+  await until(async () => (await (await fetch(s.http + "/health")).json()).topics === 0, "unloaded");
+  const before = (await s.admin("GET")).codes[0];
+  assert.equal(await s.stop(), 0);
+  for (const f of readdirSync(data, { recursive: true })) assert.ok(f.includes(id) || !f.includes(code));
+  assert.ok(!readFileSync(data + "/codes.json", "utf8").includes(code));
+  s = await closedServer([], { data });
+  const after = (await s.admin("GET")).codes[0];
+  assert.deepEqual([after.id, after.note, after.maxPeers, after.worlds, after.created], [id, "n", 7, 1, before.created]);
+  assert.ok(Math.abs(after.bytes - before.bytes) < 64, `${before.bytes} ${after.bytes}`);
+  for (let i = 0; i < 3; i++) { // opening and closing must not let the count drift
+    const b = await enter("town/" + code, s.host); assert.deepEqual(b.get("house").value, { doors: 2 }); b.leave();
+    await until(async () => (await (await fetch(s.http + "/health")).json()).topics === 0, "unloaded");
+  }
+  assert.equal((await s.admin("GET")).codes[0].bytes, before.bytes);
+  await s.stop();
+});
+
+test("closed: removing a code sends everyone away and deletes its worlds, others stay", async () => {
+  const data = tmp(), s = await closedServer([], { data });
+  const x = await s.admin("POST"), y = await s.admin("POST");
+  const a = await enter("town/" + x.code, s.host), b = await enter("town/" + y.code, s.host);
+  await a.update("x", () => 1); await b.update("x", () => 2); await sleep(150); a.set("x", 3);
+  assert.equal((await s.admin("DELETE", "/" + x.id)).status, 204);
+  assert.ok(!existsSync(`${data}/codes/${x.id}`) && existsSync(`${data}/codes/${y.id}`));
+  await until(() => a.status === "offline", "sent away");
+  await assert.rejects(enter("town/" + x.code, s.host), /unknown_topic/);
+  await sleep(1000);
+  assert.equal(a.status, "offline"); assert.equal(b.status, "live"); assert.equal(b.get("x").value, 2);
+  assert.ok(!existsSync(`${data}/codes/${x.id}`), "not written again"); assert.ok(!s.log.includes("SAVE FAILED"), s.log);
+  assert.deepEqual((await s.admin("GET")).codes.map((c) => c.id), [y.id]);
+  b.leave(); assert.equal(await s.stop(), 0);
 });
 
 test("health tells whether worlds are saved", async () => {

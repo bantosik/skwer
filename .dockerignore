@@ -1,0 +1,10 @@
+# Only what the server image is built from.
+*
+!kotlin/gradlew
+!kotlin/gradle
+!kotlin/settings.gradle.kts
+!kotlin/build.gradle.kts
+!kotlin/src
+!client/dist
+!docs
+!examples

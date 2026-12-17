@@ -6,10 +6,10 @@
 <form id="start">
   <h1>Coins</h1>
   <button type="button" id="create">Create a new world</button>
-  <label for="name">or enter a world name or link</label>
+  <label for="name" id="ask">or enter a world name or link</label>
   <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
   <p id="problem" role="alert"></p>
-  <p><small>Anyone who knows the name can join. A new world gets a name nobody can guess.</small></p>
+  <p><small>Anyone who has the link can join.</small></p>
 </form>
 <main id="game" hidden>
   <p>Arrow keys or WASD. Score: <b id="score">0</b> <span id="net"></span> <button id="copy">Copy link</button></p>
@@ -28,21 +28,33 @@
   addEventListener("hashchange", () => location.reload());
   $("create").onclick = () => go(topicOf());
   $("start").onsubmit = (e) => { e.preventDefault(); go(topicOf($("name").value)); };
+  fetch("/health").then((r) => r.json()).then(({ closed }) => {                      // a closed server makes no worlds for players
+    if (!closed) return;
+    $("create").hidden = true;
+    $("ask").textContent = "Enter your world code or link";
+  });
   const topic = location.hash.length > 1 && topicOf(location.href);
   if (!topic) await new Promise(() => {});                                           // wait for a choice
+  $("problem").textContent = "Connecting…";
+
+  const w = join(`${location.host}/${topic}`);                                       // 1. join
+  await w.ready.catch((e) => {                                                       // refused: say why and ask again
+    $("problem").textContent = e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
+      : "Cannot join this world now, it may be full. Try again later.";
+    history.replaceState(null, "", location.pathname + location.search);
+    return new Promise(() => {});
+  });
   $("start").hidden = true;
   $("game").hidden = false;
   $("copy").hidden = !navigator.clipboard;                                           // only on https and localhost
   $("copy").onclick = () => navigator.clipboard.writeText(location.href).then(() => ($("copy").textContent = "Copied"));
 
-  const w = join(`${location.host}/${topic}`);                                       // 1. join
   w.on("status", (s) => (document.getElementById("net").textContent = s === "live" ? "" : `(${s})`));
 
   const g = document.getElementById("c").getContext("2d");
   const me = { x: 320, y: 200 };
   let score = 0;
   const spot = () => ({ x: 20 + Math.random() * 600, y: 20 + Math.random() * 360 });
-  await w.ready;
   for (let i = 0; i < 5; i++)                                                        // 2. whoever is first creates the coins
     w.update(`coin/${i}`, (old) => (old ? undefined : { ...spot(), n: 0 }));
 

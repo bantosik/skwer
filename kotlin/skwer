@@ -1,0 +1,3 @@
+#!/bin/sh
+# Starts the Skwer server from the jar next to this script. Needs Java 21 or newer.
+exec java -XX:+ExitOnOutOfMemoryError -jar "$(dirname "$0")/skwer.jar" "$@"

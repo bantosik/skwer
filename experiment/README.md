@@ -2,7 +2,7 @@
 
 Two games: `2d` (a depot with boxes, a cat and a lamp) and `3d` (a yard with a ball, carts, a lift and paint).
 
-1. Start the server: `go build -o bin/skwer . && ./bin/skwer serve`. Keep saving on, the task needs it.
+1. Start the server: `npm run server && bin/skwer serve`. Keep saving on, the task needs it.
 2. Copy `2d/game/` or `3d/game/` to an empty folder **outside this repository**, so the agent sees neither `reference/` nor
    the sources.
 3. Give the agent that folder and the text of `PROMPT.md`. It needs to reach `http://localhost:8080`.

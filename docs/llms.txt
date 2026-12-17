@@ -94,7 +94,10 @@ fetch the file again.
 13. While offline, `set` on a thing nobody owns is kept and sent on return, over newer values of the same fields. Change
     scores and anything else that matters with `update`.
 14. A topic works like a password: whoever knows it can read and change the world. Keep it after `#` in the page
-    address. A client can lie about everything, so do not use Skwer for prizes or ranking.
+    address, which browsers never send to a server, and nowhere else: not in source code, page titles, console output,
+    logs, analytics, error reports or command lines. Make topics with `gameTopic` or `topicFromURL`, never write one down.
+    A program without a page, such as a bot, reads it from a file only its user can read (recipe "NPC").
+    A client can lie about everything, so do not use Skwer for prizes or ranking.
 15. Names, chat and every other value come from strangers. Show them with `textContent` or `fillText`, never `innerHTML`,
     and do not use them as code or as the address of a script.
 16. Games on one server share its topics. When people type the name of a world, pass it through `gameTopic("my-game", name)`,
@@ -127,19 +130,28 @@ form.onsubmit = (e) => { e.preventDefault(); go(topicOf(input.value)); };
 
 const topic = location.hash.length > 1 && topicOf(location.href);
 if (!topic) await new Promise(() => {}); // wait for a choice
-form.hidden = true;
 const w = join(`localhost:8080/${topic}`);
-await w.ready;
+await w.ready.catch((e) => { // refused, for example a wrong code on a closed server: say so and ask again
+  problem.textContent = e.message.includes("unknown_topic") ? "This world does not exist." : "Cannot join now, try again later.";
+  history.replaceState(null, "", location.pathname + location.search);
+  return new Promise(() => {});
+});
+form.hidden = true;
 ```
 
-There is no list of worlds and no "does not exist": a mistyped name opens a new, empty world. Names people think up can be
-guessed, so make creating a secret world the first choice.
+On an open server nothing "does not exist": a mistyped name opens a new, empty world. Names people think up can be guessed,
+so make creating a secret world the first choice.
+
+A closed server only opens topics that end in a code its operator made, such as `my-game/k3v9...`. `gameTopic` builds exactly
+that from a pasted code, and one code works in every game. Leave out the button that creates worlds there:
+`(await (await fetch("http://localhost:8080/health")).json()).closed` tells you.
 
 ### Create once
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/recipe-create"), b = join("localhost:8080/recipe-create");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 
 for (const w of [a, b]) {
   await w.ready;
@@ -153,8 +165,9 @@ b.get("car/1")?.value; // => { "x": 10, "z": 0 }
 ### Take, use and leave a thing
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/recipe-claim"), b = join("localhost:8080/recipe-claim");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a.ready, b.ready]);
 a.set("car/1", { x: 0 });
 
@@ -179,8 +192,9 @@ If finishing with a thing also changes a counter, keep the counter in the same e
 Only one of many players may win a coin. The function can run more than once, so decide inside it.
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/recipe-pick"), b = join("localhost:8080/recipe-pick");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a.ready, b.ready]);
 await a.update("coin/1", () => ({ x: 5, taken: false }));
 
@@ -202,8 +216,9 @@ a.shared.get("score"); // => 1
 Exactly one client moves the creature. When that client leaves, another one takes over.
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/recipe-npc"), b = join("localhost:8080/recipe-npc");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a.ready, b.ready]);
 
 function hostNpc(w, key, step) {
@@ -231,6 +246,10 @@ timers.forEach(clearInterval);
 `await w.update("npc/dog", (old) => (old ? undefined : { x: 0, hp: 10 }))`, then start claiming.
 A hidden browser tab stops its animation frames but stays connected. Run NPCs in `setInterval`, or release them on
 `visibilitychange`.
+An NPC can also run as its own program in Node, as /examples/npc.mjs does. Give it the world in a file only you can read,
+for example `world.env` with the line `SKWER_WORLD=localhost:8080/` and the topic, written with an editor, and start it
+with `node --env-file=world.env npc.mjs`. Never pass the topic as an argument or with `export` or `echo`: shell history,
+process lists and terminal logs keep it.
 
 ### Ball and bullets
 
@@ -238,8 +257,9 @@ Do not let one client own a ball that everybody kicks: the owner would block the
 Each window computes the same path from it, so nothing is sent while the ball rolls, and it rolls on when the kicker leaves.
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/recipe-ball"), b = join("localhost:8080/recipe-ball");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a.ready, b.ready]);
 await a.update("ball", (old) => (old ? undefined : { x: 0, v: 0, t: 0, kick: 0, goals: 0 }));
 
@@ -269,8 +289,9 @@ seems to touch it. If that shows, draw kicks of others with `w.now() - 200`.
 A bullet works the same way. One entity is its flight and its mark, also for those who join later or if the shooter leaves:
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/recipe-bullet"), b = join("localhost:8080/recipe-bullet");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a.ready, b.ready]);
 let shots = 0;
 function shoot(w, x, speed, wall) {
@@ -329,8 +350,9 @@ addEventListener("hashchange", () => location.reload()); // another topic is ano
 ### Emotes and chat
 
 ```js run
-import { join } from "./skwer.js";
-const a = join("localhost:8080/recipe-event"), b = join("localhost:8080/recipe-event");
+import { join, gameTopic } from "./skwer.js";
+const world = `localhost:8080/${gameTopic("docs")}`; // a new secret world, not written down
+const a = join(world), b = join(world);
 await Promise.all([a.ready, b.ready]);
 const heard = [];
 b.on("event", "chat", (data, from) => heard.push([data.text, from === a.id]));
@@ -360,6 +382,7 @@ Events are not stored. Whoever is offline or joins later does not get them.
 | Others move in jumps | Drawn from `get` in place of `smooth`, or `snap` is too small |
 | A thing slides across the map when it should teleport | `smooth` without `snap` |
 | `Failed to resolve module` or a CORS error for `skwer.js` | The file is not next to the page, or the page was opened from `file://`. Serve the folder. |
-| Two windows do not see each other | Different topic or server. Compare `w.topic` and the part after `#`. |
+| `refused: unknown_topic` | The server is closed and the topic does not end in a valid code. |
+| Two windows do not see each other | Different topic or server. Open the second window with the first one's Copy link, do not retype or print the topic. |
 | The world is empty after everyone left | Server runs with `--data ""` (then `/health` says `"saves":false`), or the entity has `life: "session"` |
 | Phone cannot connect to the dev machine | Use the machine's LAN address in `join`, see /docs/CONFIG.md |
