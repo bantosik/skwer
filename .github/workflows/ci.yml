@@ -1,0 +1,80 @@
+# Tests every pull request and every push to main, and builds the container image.
+# A tag such as v0.3.0 also publishes the image as ghcr.io/<owner>/<repo>:0.3.0 and :0.3, for amd64 and arm64.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency: # a newer push to the same branch makes the older run pointless
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test # client, server, docs, browser tests and both graders
+      - name: Built client and generated docs are committed
+        run: git diff --exit-code
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write # only used on a tag
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag matches the version in the code
+        if: env.RELEASE == 'true'
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          grep -q "const val VERSION = \"$want\"" kotlin/src/main/kotlin/skwer/Main.kt || { echo "Main.kt VERSION is not $want"; exit 1; }
+          grep -q "\"version\": \"$want\"" package.json || { echo "package.json version is not $want"; exit 1; }
+      - uses: docker/setup-qemu-action@v4 # arm64 on an amd64 runner, only for releases
+        if: env.RELEASE == 'true'
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        if: env.RELEASE == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ env.RELEASE == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ env.RELEASE == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
