@@ -17,6 +17,13 @@ The client is one ES module with no dependencies. Your game ships its own copy, 
 curl -O http://localhost:8080/skwer.js
 ```
 
+A game built with a bundler (Vite, esbuild, webpack) installs it instead and imports from `"skwer"`; the code below stays
+the same otherwise:
+
+```sh
+npm install skwer
+```
+
 Save this as `index.html` in the same folder and serve the folder with any web server, for example
 `python3 -m http.server 8000`; modules do not load from `file://`. Open http://localhost:8000 in two windows with the same
 address and move the pointer.

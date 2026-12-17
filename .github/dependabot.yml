@@ -1,0 +1,23 @@
+# Everything the build uses is pinned to an exact version, commit or digest. Once a week Dependabot opens one pull
+# request per kind with the updates, and CI tests it like any other. Nothing updates without a merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups: { actions: { patterns: ["*"] } }
+
+  - package-ecosystem: npm # only build tools: the published package has no dependencies
+    directory: /
+    schedule: { interval: weekly }
+    groups: { build-tools: { patterns: ["*"] } }
+
+  - package-ecosystem: docker # the base images in the Dockerfile
+    directory: /
+    schedule: { interval: weekly }
+    groups: { images: { patterns: ["*"] } }
+
+  - package-ecosystem: gradle # the Kotlin plugin and the Gradle wrapper
+    directory: /kotlin
+    schedule: { interval: weekly }
+    groups: { gradle: { patterns: ["*"] } }

@@ -12,7 +12,8 @@ Without Java: `docker build -t skwer . && docker run -p 8080:8080 -v skwer-data:
 [docs/CONFIG.md](docs/CONFIG.md#running-in-a-container).
 Open http://localhost:8080 and one of the examples in two windows.
 
-A game ships its own copy of the client, `/skwer.js`, and only connects to the server. It does not run code from it.
+A game ships its own copy of the client, from npm (`npm install skwer`) or downloaded from the server as `/skwer.js`, and
+only connects to the server. It does not run code from it.
 
 - [docs/llms.txt](docs/llms.txt): start here, also what to give to an agent
 - [docs/API.md](docs/API.md): every call of the client
@@ -35,6 +36,29 @@ npm run check:3d -- ../my-folder   # grades an agent's game, see experiment/
 
 The documentation is part of the tests. Blocks marked `js run` are executed and their `// =>` results compared, all blocks
 are type-checked, and an option, call, message or error that is missing from the documents fails the build.
+
+## Releasing
+
+1. Set the same version in `package.json` and in `VERSION` in `kotlin/src/main/kotlin/skwer/Main.kt`, run
+   `npm run build`, and merge that.
+2. Tag the merged commit on `main` and push the tag:
+
+   ```sh
+   git tag v0.3.0 && git push origin v0.3.0
+   ```
+
+CI then tests it, checks that the tag matches both versions, and publishes the image `ghcr.io/bantosik/skwer:0.3.0` and
+the npm package `skwer@0.3.0` with provenance. A version with a hyphen, such as `0.3.0-rc.1`, goes to npm's `next` tag.
+npm trusts the workflow `ci.yml` of this repository in the environment `npm`, so there is no npm token to keep.
+
+Setting that up, once: npm allows it only for a package that exists, so publish the first version by hand
+(`npm login`, then `npm publish` on `main`). Then on npmjs.com open the package, Settings, Trusted Publisher, GitHub
+Actions, and enter owner `bantosik`, repository `skwer`, workflow `ci.yml`, environment `npm`. Under Publishing access
+choose to disallow tokens. To approve each release by hand, add yourself as a required reviewer of the environment `npm`
+in the repository's Settings, Environments.
+
+Every action, tool and base image the build uses is pinned to an exact commit, version or digest; Dependabot proposes
+updates weekly, see `.github/dependabot.yml`. The npm package has no dependencies, and a test keeps it so.
 
 ## Limits of this version
 

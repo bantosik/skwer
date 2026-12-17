@@ -8,8 +8,15 @@ and `// =>` shows the checked result.
 import { join, smooth, gameTopic, topicFromURL } from "./skwer.js";
 ```
 
-Download `/skwer.js` from your server and ship it with the game. Importing it from the server also works, but lets that
-server run any code in your page, see "Why a copy" in [llms.txt](llms.txt).
+With a bundler, install it from npm and import from `"skwer"` instead of `"./skwer.js"`:
+
+```sh
+npm install skwer
+```
+
+Without one, download `/skwer.js` from your server and ship it with the game. Importing it from the server also works, but
+lets that server run any code in your page, see "Why a copy" in [llms.txt](llms.txt). Use the client of the same version as
+the server; `GET /health` gives the server's.
 
 ## Functions
 

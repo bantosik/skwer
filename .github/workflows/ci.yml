@@ -1,0 +1,105 @@
+# Every action is pinned to a commit and every tool to a version; Dependabot proposes updates (.github/dependabot.yml).
+# Tests every pull request and every push to main, and builds the container image.
+# A tag such as v0.3.0 also publishes the image as ghcr.io/<owner>/<repo>:0.3.0 and :0.3, for amd64 and arm64,
+# and the client as the npm package skwer 0.3.0, through npm's trusted publishing: no npm token is stored anywhere.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency: # a newer push to the same branch makes the older run pointless
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test # client, server, docs, browser tests and both graders
+      - name: Built client and generated docs are committed
+        run: git diff --exit-code
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write # only used on a tag
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches the version in the code
+        if: env.RELEASE == 'true'
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          grep -q "const val VERSION = \"$want\"" kotlin/src/main/kotlin/skwer/Main.kt || { echo "Main.kt VERSION is not $want"; exit 1; }
+          grep -q "\"version\": \"$want\"" package.json || { echo "package.json version is not $want"; exit 1; }
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0; arm64 on an amd64 runner, only for releases
+        if: env.RELEASE == 'true'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.RELEASE == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ env.RELEASE == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ env.RELEASE == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  npm:
+    needs: image # after the tests, and after the image job has checked that the tag matches the versions
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm # can be given required reviewers on GitHub, to approve each release
+    permissions:
+      contents: read
+      id-token: write # proves to npm that this workflow, in this repository, is publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@11.21.3 # trusted publishing needs npm 11.5.1 or newer
+      - run: npm ci
+      - name: Publish
+        run: |
+          # A version such as 0.3.0-rc.1 goes to the "next" dist-tag, so `npm install skwer` keeps the last release.
+          case "${GITHUB_REF_NAME#v}" in *-*) tag=next ;; *) tag=latest ;; esac
+          npm publish --provenance --access public --tag "$tag"
