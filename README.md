@@ -51,6 +51,15 @@ CI then tests it, checks that the tag matches both versions, and publishes the i
 the npm package `skwer@0.3.0` with provenance. A version with a hyphen, such as `0.3.0-rc.1`, goes to npm's `next` tag.
 npm trusts the workflow `ci.yml` of this repository in the environment `npm`, so there is no npm token to keep.
 
+Setting that up, once: npm allows it only for a package that exists, so publish the first version by hand
+(`npm login`, then `npm publish` on `main`). Then on npmjs.com open the package, Settings, Trusted Publisher, GitHub
+Actions, and enter owner `bantosik`, repository `skwer`, workflow `ci.yml`, environment `npm`. Under Publishing access
+choose to disallow tokens. To approve each release by hand, add yourself as a required reviewer of the environment `npm`
+in the repository's Settings, Environments.
+
+Every action, tool and base image the build uses is pinned to an exact commit, version or digest; Dependabot proposes
+updates weekly, see `.github/dependabot.yml`. The npm package has no dependencies, and a test keeps it so.
+
 ## Limits of this version
 
 - Clients are trusted about what they own. There is no item ledger yet, so nothing here is safe to trade or to rank.
