@@ -1,6 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import net from "node:net";
 import { gameTopic, join, smooth } from "../client/dist/skwer.js";
 import { startServer, flakyProxy, until, sleep, tmp } from "./lib.mjs";
 
@@ -414,6 +415,42 @@ test("closed: removing a code sends everyone away and deletes its worlds, others
   assert.ok(!existsSync(`${data}/codes/${x.id}`), "not written again"); assert.ok(!s.log.includes("SAVE FAILED"), s.log);
   assert.deepEqual((await s.admin("GET")).codes.map((c) => c.id), [y.id]);
   b.leave(); assert.equal(await s.stop(), 0);
+});
+
+// ---- found by the security review ----
+
+/** Sends raw bytes and returns everything the server answers until it closes the connection. */
+const raw = (text) => new Promise((done) => {
+  const s = net.connect(srv.port, "127.0.0.1"); let out = "";
+  s.on("data", (d) => (out += d)); s.on("close", () => done(out)); s.on("error", () => {}); s.end(text);
+});
+
+test("a line break in a link cannot add headers to a redirect", async () => {
+  const get = async (path) => (await raw(`GET ${path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n`)).split("\r\n\r\n")[0];
+  const head = await get("/x%0d%0aSet-Cookie:%20a=1%0d%0a%0d%0a%3Cb%3E//y"); // the double slash makes it redirect
+  assert.match(head, /^HTTP\/1\.1 307 /, head);
+  assert.ok(!/^set-cookie/im.test(head), head);
+  assert.match(head, /^Location: \/x%0D%0ASet-Cookie:%20a=1%0D%0A%0D%0A%3Cb%3E\/y\r?$/m, head);
+  assert.match(await get("/examples/coins?server=a:1"), /^Location: coins\/\?server=a:1\r?$/m, "a folder keeps its query");
+  assert.match(await raw("GET /a\x01b HTTP/1.1\r\nHost: a\r\n\r\n"), /^HTTP\/1\.1 400 /, "control character in the request line");
+});
+
+test("a client that sends one byte now and then is cut off", { timeout: 20_000 }, async () => {
+  /** Opens a connection, sends start, then one more byte every second. Resolves with the seconds until the server closed it. */
+  const trickle = (start, upgrade) => new Promise((done) => {
+    const s = net.connect(srv.port, "127.0.0.1"), t0 = Date.now(); let iv;
+    const drip = () => (iv = setInterval(() => s.write("X"), 1000));
+    s.on("close", () => { clearInterval(iv); done((Date.now() - t0) / 1000); }); s.on("error", () => {});
+    s.write(start);
+    if (upgrade) s.once("data", () => { s.write(Buffer.from([0x81, 0x80 | 125])); drip(); }); else drip(); // after the upgrade: the head of a 125-byte frame, then its bytes
+  });
+  const key = Buffer.alloc(16, 7).toString("base64");
+  const [head, frame] = await Promise.all([
+    trickle("GET / HTTP/1.1\r\nX-Slow: "),
+    trickle(`GET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`, true),
+  ]);
+  assert.ok(head > 9 && head < 13, `request head: closed after ${head} s`);
+  assert.ok(frame > 9 && frame < 13, `hello frame: closed after ${frame} s`); // 10 s for the hello
 });
 
 test("health tells whether worlds are saved", async () => {
