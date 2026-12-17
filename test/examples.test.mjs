@@ -11,9 +11,12 @@ before(async () => { srv = await startServer(["--grace", "1s"]); br = await chro
 after(async () => { await br.close(); await srv.stop(); });
 const open = (p, o) => page(br, srv.http + "/examples/" + p, o);
 const quiet = (...ps) => assert.deepEqual(ps.flatMap((p) => p.errors), []);
+const enter = async (p, name) => { await p.fill("#name", name); await p.click("text=Join"); await p.waitForSelector("#start", { state: "hidden" }); return p; };
+const play = async (ex, name, o) => enter(await open(ex, o), name); // every example asks first; the world never goes in the address
+const noHash = (p) => assert.equal(new URL(p.url()).hash, "", "the world stays out of the address");
 
 test("cursors", async () => {
-  const a = await open("cursors.html#c1"), b = await open("cursors.html#c1");
+  const a = await play("cursors.html", "c1"), b = await play("cursors.html", "c1");
   await until(async () => { await a.mouse.move(200 + Math.random() * 9, 200); return (await b.locator(".dot").count()) === 1; }, "dot");
   await a.context().close();
   await until(async () => (await b.locator(".dot").count()) === 0, "dot gone");
@@ -22,7 +25,7 @@ test("cursors", async () => {
 
 test("coins: a coin goes to one player, both see the same coins", async () => {
   const w = join(`${srv.host}/coins/k1`); await w.ready;
-  const a = await open("coins/after.html#k1"), b = await open("coins/after.html#k1");
+  const a = await play("coins/after.html", "k1"), b = await play("coins/after.html", "k1");
   await until(() => w.list("coin/*").length === 5 && w.peers.length === 2, "coins");
   for (let i = 0; i < 5; i++) w.set(`coin/${i}`, { x: 320, y: 60 + i * 80 === 220 ? 230 : 60 + i * 80 });
   const total = () => w.list("player/*").reduce((s, p) => s + (p.value.score ?? 0), 0);
@@ -33,27 +36,28 @@ test("coins: a coin goes to one player, both see the same coins", async () => {
   quiet(a, b); w.leave();
 });
 
-test("coins: start screen creates a secret world, joins by link or name, and explains a bad name", async () => {
-  const start = "coins/after.html", topic = (p) => p.evaluate(() => decodeURIComponent(location.hash.slice(1)));
+test("coins: start screen creates a secret world, joins by code or name, and explains a bad name", async () => {
+  const start = "coins/after.html", code = (p) => p.locator("#code").textContent();
   const a = await open(start);
   assert.ok(await a.locator("#start").isVisible() && !(await a.locator("#game").isVisible()));
   await a.click("#create"); await a.waitForSelector("#game:not([hidden])");
   assert.ok(!(await a.locator("#start").isVisible()), "the form is gone");
-  const made = await topic(a);
-  assert.match(made, /^coins\/[a-z2-9]{16}$/);
-  const w = join(`${srv.host}/${made}`); await w.ready;
+  noHash(a);
+  const made = await code(a);
+  assert.match(made, /^[a-z2-9]{16}$/);
+  const w = join(`${srv.host}/coins/${made}`); await w.ready;
   await until(() => w.peers.length === 1, "creator is in");
 
-  const b = await open(start);
-  await b.fill("#name", a.url()); await b.click("text=Join");
-  await until(() => w.peers.length === 2, "friend with the link is in the same world");
+  const b = await play(start, made);
+  await until(() => w.peers.length === 2, "friend with the code is in the same world");
+  noHash(b);
 
   const c = await open(start);
   await c.fill("#name", "🎮"); await c.click("text=Join");
   assert.match(await c.locator("#problem").textContent(), /letters or digits/);
   await c.fill("#name", "Bartek's World"); await c.press("#name", "Enter");
   await c.waitForSelector("#game:not([hidden])");
-  assert.equal(await topic(c), "coins/bartek-s-world");
+  assert.equal(await code(c), "bartek-s-world");
   if (process.env.SHOTS) { await c.screenshot({ path: process.env.SHOTS + "/game.png" }); await (await open(start)).screenshot({ path: process.env.SHOTS + "/start.png" });
     await (await open(start, { viewport: { width: 360, height: 640 } })).screenshot({ path: process.env.SHOTS + "/start-phone.png" }); }
   quiet(a, b, c); w.leave();
@@ -72,16 +76,16 @@ test("coins on a closed server: no create button, a wrong code is explained, the
   }
   await p.fill("#name", code); await p.click("text=Join");
   await p.waitForSelector("#game:not([hidden])");
-  assert.equal(new URL(p.url()).hash, "", "the code stays out of the address");
+  noHash(p); assert.ok(await p.locator("#share").isHidden(), "a closed code is not shown on screen");
   await p.context().close();
-  for (const [ex, game] of [["cursors.html", "#game:not([hidden])"], ["town/index.html", "#start[hidden]"]]) { // the other examples ask the same way
+  for (const [ex, game] of [["cursors.html", "#game:not([hidden])"], ["town/index.html", "#start[hidden]"], ["tictactoe.html", "#game:not([hidden])"]]) { // the other examples ask the same way
     const q = await page(br, s.http + "/examples/" + ex);
     await q.waitForSelector("#create", { state: "hidden" });
     await q.fill("#name", "wrong"); await q.click("text=Join");
     await q.waitForFunction(() => document.getElementById("problem").textContent.includes("does not exist"));
     await q.fill("#name", code); await q.click("text=Join");
     await q.waitForSelector(game, { state: "attached" });
-    assert.equal(new URL(q.url()).hash, "", "the code stays out of the address");
+    noHash(q);
     await q.context().close();
   }
   await s.stop();
@@ -93,7 +97,7 @@ test("coins before integration still runs", async () => {
 
 test("town: the same car at the same moment, a ride seen by the other, the car stays", async () => {
   const size = { viewport: { width: 640, height: 400 } };
-  const a = await open("town/index.html#m1", size), b = await open("town/index.html#m1", size);
+  const a = await play("town/index.html", "m1", size), b = await play("town/index.html", "m1", size);
   for (const p of [a, b]) await p.waitForFunction(() => window.town?.w.list("car/*").length === 6, null, { timeout: 30000 });
   for (const p of [a, b]) await p.evaluate(() => Object.assign(town.body, { x: 12, z: 6, rot: 0 }));
   await Promise.all([a, b].map((p) => p.evaluate(() => town.toggleCar())));
@@ -108,8 +112,30 @@ test("town: the same car at the same moment, a ride seen by the other, the car s
   await until(() => see.evaluate(() => town.w.get("car/1").owner === null), "got out");
   const z = await see.evaluate(() => town.w.get("car/1").value.z);
   quiet(a, b); await a.context().close(); await b.context().close();
-  const w = join(`${srv.host}/m1`); await w.ready;
+  const w = join(`${srv.host}/town/m1`); await w.ready;
   assert.ok(Math.abs((w.get("car/1")?.value.z ?? z) - z) < 1); w.leave();
+});
+
+test("tictactoe: two seats, moves in turn, a win, a new game, and a seat freed for a third player", async () => {
+  const a = await play("tictactoe.html", "t1"), b = await play("tictactoe.html", "t1");
+  const seat = (p) => p.evaluate(() => window.ttt?.seat);
+  await until(async () => (await seat(a)) && (await seat(b)), "both seated");
+  const [x, o] = (await seat(a)) === "X" ? [a, b] : [b, a];
+  assert.equal(await seat(o), "O");
+  const cell = (p, i) => p.click(`[aria-label="cell ${i + 1}"]`);
+  const status = (p, re) => until(async () => re.test(await p.locator("#status").textContent()), String(re));
+  await status(x, /Your move/); await status(o, /Their move/);
+  for (const [p, i] of [[x, 0], [o, 3], [x, 1], [o, 4], [x, 2]]) {
+    await status(p, /Your move|You win/); await cell(p, i);
+  }
+  await status(x, /You win/); await status(o, /X wins/);
+  assert.ok(await o.locator('[aria-label="cell 9"]').isDisabled(), "no moves after a win");
+  await o.click("#again"); await status(x, /Your move/);
+  const c = await play("tictactoe.html", "t1");
+  await status(c, /watching/);
+  await o.context().close();
+  await until(async () => (await seat(c)) === "O", "the free seat goes to the watcher", 20000);
+  quiet(x, c); await x.context().close(); await c.context().close();
 });
 
 test("npc: one process moves it, another takes over", async () => {

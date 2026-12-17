@@ -14,21 +14,21 @@
 <form id="start">
   <h1>Cursors</h1>
   <button type="button" id="create">Create a new world</button>
-  <label for="name" id="ask">or enter a world name or link</label>
+  <label for="name" id="ask">or enter a world name or code</label>
   <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
   <p id="problem" role="alert"></p>
 </form>
-<p id="game" hidden>Move the pointer. Open this address in a second window.</p>
+<p id="game" hidden>Move the pointer. Open this page in a second window and enter the same world. <span id="share">World code: <b id="code"></b></span></p>
 <script type="module">
   import { join, smooth, gameTopic } from "/skwer.js";
 
-  // Which world: typed into the form, or from a shared link (#name). On a closed server the code never goes in the address.
+  // Ask first, then play. The world never goes in the page address: from there it reaches history, bookmarks and logs.
   const $ = (id) => document.getElementById(id);
   const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
-  if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your world code"; }
+  if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your world code"; } // a closed server makes no worlds for players
   const topicOf = (name) => {
     try { return gameTopic("cursors", name); }
-    catch { $("problem").textContent = "Use letters or digits, or paste a link to a world."; }
+    catch { $("problem").textContent = "Use letters or digits, not too many."; }
   };
   const w = await new Promise((done) => {
     let busy = false;
@@ -43,17 +43,14 @@
         t.leave();
       });
       busy = false;
-      if (!ok) return;
-      if (!closed) history.replaceState(null, "", "#" + topic); // an open world is shared by its link
-      $("start").hidden = true;
-      done(t);
+      if (ok) done(t);
     };
     $("create").onclick = () => enter(topicOf());
     $("start").onsubmit = (e) => { e.preventDefault(); enter(topicOf($("name").value)); };
-    const linked = location.hash.length > 1 && topicOf(location.href);
-    if (closed) history.replaceState(null, "", location.pathname + location.search); // do not keep a code in the address
-    enter(linked);
   });
+  $("start").hidden = true;
+  $("code").textContent = w.topic.slice("cursors/".length); // others type this to join; on a closed server they have it already
+  $("share").hidden = closed;
   $("game").hidden = false;
   const dots = new Map();
 

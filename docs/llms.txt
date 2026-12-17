@@ -6,8 +6,8 @@
 
 This file is enough to integrate a game. Details: /docs/API.md (every call), /docs/PROTOCOL.md (wire format),
 /docs/CONFIG.md (server options), /skwer.d.ts (types). Complete games: /examples/cursors.html,
-/examples/town/index.html, and /examples/coins/before.html next to /examples/coins/after.html,
-the same game before and after integration.
+/examples/tictactoe.html, /examples/town/index.html, and /examples/coins/before.html next to /examples/coins/after.html,
+the same game before and after integration. Each of them first asks which world to join, see "Start screen".
 
 ## Quick start
 
@@ -25,17 +25,22 @@ npm install @skwer/client
 ```
 
 Save this as `index.html` in the same folder and serve the folder with any web server, for example
-`python3 -m http.server 8000`; modules do not load from `file://`. Open http://localhost:8000 in two windows with the same
-address and move the pointer.
+`python3 -m http.server 8000`; modules do not load from `file://`. Open http://localhost:8000 in two windows, type the
+same world name in both and move the pointer.
 
 ```html run
 <!doctype html>
-<canvas id="c" width="600" height="400" style="background:#eee"></canvas>
+<form id="start"><input id="name" placeholder="world name" required> <button>Join</button></form>
+<canvas id="c" width="600" height="400" style="background:#eee" hidden></canvas>
 <script type="module">
-  import { join, smooth, topicFromURL } from "./skwer.js";
+  import { join, smooth, gameTopic } from "./skwer.js";
 
-  const w = join(`localhost:8080/${topicFromURL()}`);   // topic is read from #..., or made up and put there
+  const form = document.getElementById("start");         // ask first: the world never goes in the page address
+  const name = await new Promise((ok) => (form.onsubmit = (e) => { e.preventDefault(); ok(document.getElementById("name").value); }));
+  const w = join(`localhost:8080/${gameTopic("quick", name)}`);
   await w.ready;                                         // the whole world is here now
+  form.hidden = true;
+  document.getElementById("c").hidden = false;
 
   const canvas = document.getElementById("c"), g = canvas.getContext("2d");
   canvas.onpointermove = (e) => w.me.set({ x: e.offsetX, y: e.offsetY });
@@ -100,9 +105,10 @@ fetch the file again.
     each other without waiting, their order is kept.
 13. While offline, `set` on a thing nobody owns is kept and sent on return, over newer values of the same fields. Change
     scores and anything else that matters with `update`.
-14. A topic works like a password: whoever knows it can read and change the world. Keep it after `#` in the page
-    address, which browsers never send to a server (a code of a closed server not even there), and nowhere else: not in source code, page titles, console output,
-    logs, analytics, error reports or command lines. Make topics with `gameTopic` or `topicFromURL`, never write one down.
+14. A topic works like a password: whoever knows it can read and change the world. Ask for it in a form before the game
+    starts (recipe "Start screen") and keep it in memory only: not in the page address, where it reaches history,
+    bookmarks, screenshots and anything that records URLs, and not in source code, page titles, console output, logs,
+    analytics, error reports or command lines. Make topics with `gameTopic`, never write one down.
     A program without a page, such as a bot, reads it from a file only its user can read (recipe "NPC").
     A client can lie about everything, so do not use Skwer for prizes or ranking.
 15. Names, chat and every other value come from strangers. Show them with `textContent` or `fillText`, never `innerHTML`,
@@ -117,9 +123,9 @@ Each recipe runs as it is in a page with `skwer.js` next to it. In Node 22 save 
 
 ### Start screen: create or join a world
 
-On an open server the world is the part of the page address after `#`, so the address is the invitation. Without it, ask,
-and join in place. On a closed server the world ends in a code, which is a secret: ask for it and keep it out of the
-address, also when it came in a link. Complete page: /examples/coins/after.html.
+Every game first shows a form, and only then the game. People type a world name or code, or create a new secret world;
+a closed server makes no worlds for players, so there they only enter the code they were given. The world stays in memory,
+never in the page address. To invite someone, show the code and let them type it. Complete page: /examples/coins/after.html.
 
 ```js browser
 // <form><button type="button">Create a new world</button> <input required> <button>Join</button> <output></output></form>
@@ -127,30 +133,29 @@ import { join, gameTopic } from "./skwer.js";
 const form = document.querySelector("form"), create = document.querySelector("button");
 const input = document.querySelector("input"), problem = document.querySelector("output");
 const { closed } = await fetch("http://localhost:8080/health").then((r) => r.json()).catch(() => ({}));
-create.hidden = closed; // a closed server makes no worlds for players
+create.hidden = closed;
 
-const topicOf = (name) => { // a typed name, a code, a pasted link, or undefined for a new secret world
+const topicOf = (name) => { // a typed name or code, or undefined for a new secret world
   try { return gameTopic("my-game", name); }
-  catch { problem.textContent = "Use letters or digits, or paste a link to a world."; }
+  catch { problem.textContent = "Use letters or digits, not too many."; }
 };
+let topic = "";
 const w = await new Promise((done) => {
-  const enter = async (topic) => {
-    if (!topic) return;
+  const enter = async (chosen) => {
+    if (!chosen) return;
+    topic = chosen;
     const t = join(`localhost:8080/${topic}`);
     if (await t.ready.then(() => false, () => true)) { // refused, for example a wrong code: say so and ask again
       problem.textContent = closed ? "This world does not exist. Check the code." : "Cannot join now, try again later.";
       return t.leave();
     }
-    if (!closed) history.replaceState(null, "", "#" + topic); // the address is the invitation
     done(t);
   };
   create.onclick = () => enter(topicOf(undefined));
   form.onsubmit = (e) => { e.preventDefault(); enter(topicOf(input.value)); };
-  const linked = location.hash.length > 1 && topicOf(location.href);
-  if (closed) history.replaceState(null, "", location.pathname + location.search);
-  enter(linked);
 });
 form.hidden = true;
+const code = topic.slice("my-game/".length); // show this to invite someone, unless the server is closed
 ```
 
 On an open server nothing "does not exist": a mistyped name opens a new, empty world. Names people think up can be guessed,
@@ -327,8 +332,8 @@ b.list("shot/*").map((s) => shotNow(b, s.value)); // => [{ "x": 20, "flying": fa
 `change` first fires for everything that already exists, so this one place creates all models.
 
 ```js browser
-import { join, smooth, topicFromURL } from "./skwer.js";
-const w = join(`localhost:8080/${topicFromURL()}`);
+import { join, smooth } from "./skwer.js";
+const w = join(`localhost:8080/${topic}`); // topic from the start screen
 const models = new Map();
 w.on("change", "car/*", (e) => {
   if (models.has(e.key)) return;
@@ -355,10 +360,9 @@ A game can take the server from its address, for example `?server=play.example`.
 import code from it: anyone can send your players a link with their own server in it, and its code would run in your page.
 
 ```js browser
-import { join, topicFromURL } from "./skwer.js"; // always the copy of the game
+import { join } from "./skwer.js"; // always the copy of the game
 const server = new URLSearchParams(location.search).get("server") ?? "localhost:8080";
-const w = join(`${server}/${topicFromURL()}`);
-addEventListener("hashchange", () => location.reload()); // another topic is another world
+const w = join(`${server}/${topic}`); // topic from the start screen, never from the address
 ```
 
 ### Emotes and chat

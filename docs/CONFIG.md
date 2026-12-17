@@ -62,7 +62,8 @@ Run one process per data directory. Two processes do not share topics.
 
 By default anyone can open any topic. With `--closed` a topic has to end in a code that you made, such as
 `town/k3v9hq2mwx7tcp4r8bza`. Whoever has the code can play, without an account. One code works in every game: `town/CODE` and
-`coins/CODE` are two worlds.
+`coins/CODE` are two worlds. Players type the code into the game's start form; it never goes in a page address, see rule 14
+in [llms.txt](llms.txt).
 
 ```sh
 export SKWER_ADMIN_TOKEN=$(openssl rand -hex 32)

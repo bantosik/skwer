@@ -33,12 +33,12 @@ The topic has 1 to 128 characters from `A-Z a-z 0-9 . _ / -`. It is created when
 ### `gameTopic(game, name?)`
 
 Makes a topic of one game, so that games on the same server do not meet by accident. Without `name` it is a new one that is
-hard to guess. With `name` it accepts what people type or paste: a name, a link to a world, or a topic it made earlier.
+hard to guess. With `name` it accepts what people type or paste: a name, a code, a topic it made earlier, or an old link to a world.
 
 ```js run
 import { gameTopic } from "./skwer.js";
 gameTopic("town", "Bartek's World"); // => "town/bartek-s-world"
-gameTopic("town", "https://play.example/#town/bartek-s-world"); // => "town/bartek-s-world"
+gameTopic("town", "town/bartek-s-world"); // => "town/bartek-s-world"
 gameTopic("town").length; // => 21
 ```
 
@@ -50,6 +50,8 @@ if nothing usable is left, if a link has no world, or if the name is too long. `
 
 Returns the part of the page address after `#`. If it is empty, makes a hard to guess topic that starts with `prefix`
 (default `"world"`) and puts it in the address, ready to share. An existing topic is used as it is, without `prefix`. Browser only.
+Not for new games: from the address a topic reaches history, bookmarks and logs. Ask for it in a form instead, see
+"Start screen" in [llms.txt](llms.txt). On a closed server never use it.
 
 ### `smooth(w, key, options?)`
 
