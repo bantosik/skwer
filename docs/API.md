@@ -64,8 +64,8 @@ Only top-level numbers glide: use `{ x, y, z }`, not `{ pos: [x, y, z] }`.
 ### `w.ready`
 
 Promise. Resolves when the whole world has arrived for the first time. Rejects when the server refuses, for example
-because the topic is full, or does not exist on a closed server. The message holds the code, such as `topic_full` or
-`unknown_topic`.
+because the topic is full, or does not exist on a closed server. The message holds the code, such as `topic_full`,
+`address_full` or `unknown_topic`.
 
 ### `w.id`
 

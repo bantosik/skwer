@@ -38,6 +38,9 @@ class Request(
     val input: BufferedInputStream get() = conn.inp
     private var continued = false
 
+    /** The address at the other end of the socket: a proxy, if there is one. */
+    val peer: java.net.InetAddress get() = conn.sock.inetAddress
+
     fun header(name: String) = headers.firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
     fun values(name: String) = headers.filter { it.first.equals(name, ignoreCase = true) }.map { it.second }
 

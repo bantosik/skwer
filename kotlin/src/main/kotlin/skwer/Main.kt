@@ -64,15 +64,24 @@ fun Hub.originOK(o: String): Boolean {
 
 fun Hub.serveWS(r: Request) {
     if (!originOK(r.header("Origin") ?: "")) return r.error(403, "origin not allowed, see --origins")
-    val ws = wsAccept(r, (4 * cfg.maxValue + 4096).toInt(), 15_000) ?: return
-    conns.incrementAndGet()
+    val from = addressKey(clientAddress(r.peer, r.values("X-Forwarded-For"), cfg.proxyNets))
+    val counted = takeSlot(from)
     try {
-        session(r, ws)
-    } catch (e: IOException) {
-        // the connection ended
+        val ws = wsAccept(r, (4 * cfg.maxValue + 4096).toInt(), 15_000) ?: return
+        conns.incrementAndGet()
+        try {
+            if (!counted) { // told over the protocol, so the client knows why and when to try again
+                ws.writeText(errMsg("address_full", "too many connections from your address"))
+                ws.close(1008, "address_full")
+            } else session(r, ws)
+        } catch (e: IOException) {
+            // the connection ended
+        } finally {
+            runCatching { ws.sock.close() }
+            conns.decrementAndGet()
+        }
     } finally {
-        runCatching { ws.sock.close() }
-        conns.decrementAndGet()
+        if (counted) freeSlot(from)
     }
 }
 
