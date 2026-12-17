@@ -1,5 +1,5 @@
 // The Skwer server. No libraries besides the Kotlin standard library; the result is one jar.
-plugins { kotlin("jvm") version "2.1.20" }
+plugins { kotlin("jvm") version "2.5.0" }
 
 repositories { mavenCentral() }
 
