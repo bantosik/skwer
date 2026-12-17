@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Skwer: tic-tac-toe</title>
+<style>
+  [hidden] { display: none !important }
+  body { margin: 0; background: #1E1B2E; color: #EDE9FF; font: 16px system-ui; text-align: center }
+  #start, #game { display: grid; gap: 16px; max-width: 320px; margin: 48px auto; padding: 0 16px }
+  #start div { display: flex; gap: 8px } #start input { flex: 1 } p, h1 { margin: 0 }
+  input, button { font: inherit; padding: 12px; min-width: 0; border: 0; border-radius: 8px }
+  button { background: #8B7CF6; color: #120F1F; cursor: pointer }
+  #board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px }
+  #board button { aspect-ratio: 1; font: 700 48px system-ui; background: #2E2A45; color: #EDE9FF }
+  #board button:enabled:hover { background: #3B365A }
+</style>
+<form id="start">
+  <h1>Tic-tac-toe</h1>
+  <button type="button" id="create">Create a new game</button>
+  <label for="name" id="ask">or enter a game name or code</label>
+  <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
+  <p id="problem" role="alert"></p>
+</form>
+<main id="game" hidden>
+  <p id="status">Connecting</p>
+  <div id="board"></div>
+  <button id="again">New game</button>
+  <p><small id="share">Game code: <b id="code"></b>. The other player opens this page and enters it.</small></p>
+</main>
+<script type="module">
+  import { join, gameTopic } from "/skwer.js";
+
+  // Ask first, then play. The game never goes in the page address: from there it reaches history, bookmarks and logs.
+  const $ = (id) => document.getElementById(id);
+  const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
+  if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your game code"; } // a closed server makes no games for players
+  const topicOf = (name) => {
+    try { return gameTopic("tictactoe", name); }
+    catch { $("problem").textContent = "Use letters or digits, not too many."; }
+  };
+  const w = await new Promise((done) => {
+    let busy = false;
+    const enter = async (topic) => {
+      if (!topic || busy) return;
+      busy = true;
+      $("problem").textContent = "Connecting…";
+      const t = join(`${location.host}/${topic}`);
+      const ok = await t.ready.then(() => true, (e) => { // refused: say why and ask again
+        $("problem").textContent = e.message.includes("unknown_topic") ? "This game does not exist. Check the code."
+          : "Cannot join this game now, it may be full. Try again later.";
+        t.leave();
+      });
+      busy = false;
+      if (ok) done(t);
+    };
+    $("create").onclick = () => enter(topicOf());
+    $("start").onsubmit = (e) => { e.preventDefault(); enter(topicOf($("name").value)); };
+  });
+  $("start").hidden = true;
+  $("game").hidden = false;
+  $("code").textContent = w.topic.slice("tictactoe/".length); // others type this to join; on a closed server they have it already
+  $("share").hidden = closed;
+
+  // The board is one entity, changed only with update, so two moves at once cannot both land.
+  // The seats seat/X and seat/O are claimed: the server gives each to one player and frees it when that player leaves.
+  const fresh = () => ({ cells: "---------", turn: "X", winner: null });
+  const lines = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+  const winnerOf = (c) => lines.map(([a, b, d]) => c[a] !== "-" && c[a] === c[b] && c[a] === c[d] && c[a]).find(Boolean)
+    || (c.includes("-") ? null : "draw");
+  let seat = null, sitting = false;
+  async function sit() { // keep my seat, or take a free one
+    if (sitting) return;
+    sitting = true;
+    if (seat && !w.get(`seat/${seat}`)?.mine) seat = null; // lost it, for example after a long time offline
+    for (const s of ["X", "O"]) if (!seat && !w.get(`seat/${s}`)?.owner && await w.claim(`seat/${s}`).catch(() => false)) seat = s;
+    sitting = false;
+    draw();
+  }
+
+  const cells = [...Array(9)].map((_, i) => {
+    const b = $("board").appendChild(document.createElement("button"));
+    b.setAttribute("aria-label", `cell ${i + 1}`);
+    b.onclick = () => w.update("board", (now) => {
+      if (!now || now.winner || now.turn !== seat || now.cells[i] !== "-") return undefined; // not my move: change nothing
+      const c = now.cells.slice(0, i) + seat + now.cells.slice(i + 1);
+      return { cells: c, turn: seat === "X" ? "O" : "X", winner: winnerOf(c) };
+    }).catch(() => {});
+    return b;
+  });
+  $("again").onclick = () => w.update("board", (now) => (now?.cells === "---------" ? undefined : fresh())).catch(() => {});
+
+  function draw() {
+    const b = w.get("board")?.value;
+    if (!b?.cells) return;
+    cells.forEach((el, i) => { el.textContent = b.cells[i] === "-" ? "" : b.cells[i]; el.disabled = !!b.winner || b.turn !== seat || b.cells[i] !== "-"; });
+    const other = seat && !w.get(`seat/${seat === "X" ? "O" : "X"}`)?.owner;
+    $("status").textContent = b.winner === "draw" ? "Draw."
+      : b.winner ? (b.winner === seat ? "You win!" : `${b.winner} wins.`)
+      : !seat ? `You are watching. ${b.turn} to move.`
+      : other ? `You are ${seat}. Waiting for the other player.`
+      : b.turn === seat ? `You are ${seat}. Your move.` : `You are ${seat}. Their move.`;
+    $("again").hidden = !seat;
+  }
+  w.on("change", "board", draw);
+  w.on("change", "seat/*", sit); // a seat came free: take it
+  w.on("status", (s) => s === "live" ? sit() : ($("status").textContent = "Connection lost, trying again"));
+  await w.update("board", (now) => (now?.cells ? undefined : fresh())); // whoever is first sets up the board
+  await sit();
+  window.ttt = { w, get seat() { return seat; } }; // for tests and the console
+</script>

@@ -6,48 +6,48 @@
 <form id="start">
   <h1>Coins</h1>
   <button type="button" id="create">Create a new world</button>
-  <label for="name" id="ask">or enter a world name or link</label>
+  <label for="name" id="ask">or enter a world name or code</label>
   <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
   <p id="problem" role="alert"></p>
-  <p><small>Anyone who has the link can join.</small></p>
+  <p><small>Anyone who has the code can join.</small></p>
 </form>
 <main id="game" hidden>
-  <p>Arrow keys or WASD. Score: <b id="score">0</b> <span id="net"></span> <button id="copy">Copy link</button></p>
+  <p>Arrow keys or WASD. Score: <b id="score">0</b> <span id="net"></span> <span id="share">World code: <b id="code"></b></span></p>
   <canvas id="c" width="640" height="400"></canvas>
 </main>
 <script type="module">
   import { join, smooth, gameTopic } from "/skwer.js";   // this page lives on the Skwer server; elsewhere ship the file: "./skwer.js"
 
-  // 0. The world is the part of the address after #. Without one, ask. Choosing sets it, which reloads into the game.
+  // 0. Ask first, then play. The world never goes in the page address: from there it reaches history, bookmarks and logs.
   const $ = (id) => document.getElementById(id);
+  const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
+  if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your world code"; } // a closed server makes no worlds for players
   const topicOf = (name) => {
     try { return gameTopic("coins", name); }
-    catch { $("problem").textContent = "Use letters or digits, not too many, or paste a link to a world."; }
+    catch { $("problem").textContent = "Use letters or digits, not too many."; }
   };
-  const go = (topic) => { if (topic) location.hash = topic; };
-  addEventListener("hashchange", () => location.reload());
-  $("create").onclick = () => go(topicOf());
-  $("start").onsubmit = (e) => { e.preventDefault(); go(topicOf($("name").value)); };
-  fetch("/health").then((r) => r.json()).then(({ closed }) => {                      // a closed server makes no worlds for players
-    if (!closed) return;
-    $("create").hidden = true;
-    $("ask").textContent = "Enter your world code or link";
-  });
-  const topic = location.hash.length > 1 && topicOf(location.href);
-  if (!topic) await new Promise(() => {});                                           // wait for a choice
-  $("problem").textContent = "Connecting…";
-
-  const w = join(`${location.host}/${topic}`);                                       // 1. join
-  await w.ready.catch((e) => {                                                       // refused: say why and ask again
-    $("problem").textContent = e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
-      : "Cannot join this world now, it may be full. Try again later.";
-    history.replaceState(null, "", location.pathname + location.search);
-    return new Promise(() => {});
+  const w = await new Promise((done) => {
+    let busy = false;
+    const enter = async (topic) => {
+      if (!topic || busy) return;
+      busy = true;
+      $("problem").textContent = "Connecting…";
+      const t = join(`${location.host}/${topic}`);
+      const ok = await t.ready.then(() => true, (e) => { // refused: say why and ask again
+        $("problem").textContent = e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
+          : "Cannot join this world now, it may be full. Try again later.";
+        t.leave();
+      });
+      busy = false;
+      if (ok) done(t);
+    };
+    $("create").onclick = () => enter(topicOf());
+    $("start").onsubmit = (e) => { e.preventDefault(); enter(topicOf($("name").value)); };
   });
   $("start").hidden = true;
+  $("code").textContent = w.topic.slice("coins/".length); // others type this to join; on a closed server they have it already
+  $("share").hidden = closed;
   $("game").hidden = false;
-  $("copy").hidden = !navigator.clipboard;                                           // only on https and localhost
-  $("copy").onclick = () => navigator.clipboard.writeText(location.href).then(() => ($("copy").textContent = "Copied"));
 
   w.on("status", (s) => (document.getElementById("net").textContent = s === "live" ? "" : `(${s})`));
 

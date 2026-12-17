@@ -5,13 +5,53 @@
 <style>
   body { margin: 0; height: 100vh; overflow: hidden; background: #F3F7F1; font: 16px system-ui; touch-action: none }
   p { margin: 16px }
+  [hidden] { display: none !important }
+  #start { display: grid; gap: 12px; max-width: 320px; margin: 64px auto; padding: 0 16px }
+  #start div { display: flex; gap: 8px } #start p { margin: 0 }
+  input, button { font: inherit; padding: 10px; min-width: 0; border: 1px solid #9DB59A; border-radius: 8px } #start input { flex: 1 }
   .dot { position: absolute; width: 24px; height: 24px; margin: -12px; border-radius: 50%; border: 3px solid #fff; box-sizing: border-box }
 </style>
-<p>Move the pointer. Open this address in a second window.</p>
+<form id="start">
+  <h1>Cursors</h1>
+  <button type="button" id="create">Create a new world</button>
+  <label for="name" id="ask">or enter a world name or code</label>
+  <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
+  <p id="problem" role="alert"></p>
+</form>
+<p id="game" hidden>Move the pointer. Open this page in a second window and enter the same world. <span id="share">World code: <b id="code"></b></span></p>
 <script type="module">
-  import { join, smooth, topicFromURL } from "/skwer.js";
+  import { join, smooth, gameTopic } from "/skwer.js";
 
-  const w = join(`${location.host}/${topicFromURL("cursors")}`);
+  // Ask first, then play. The world never goes in the page address: from there it reaches history, bookmarks and logs.
+  const $ = (id) => document.getElementById(id);
+  const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
+  if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your world code"; } // a closed server makes no worlds for players
+  const topicOf = (name) => {
+    try { return gameTopic("cursors", name); }
+    catch { $("problem").textContent = "Use letters or digits, not too many."; }
+  };
+  const w = await new Promise((done) => {
+    let busy = false;
+    const enter = async (topic) => {
+      if (!topic || busy) return;
+      busy = true;
+      $("problem").textContent = "Connecting…";
+      const t = join(`${location.host}/${topic}`);
+      const ok = await t.ready.then(() => true, (e) => { // refused: say why and ask again
+        $("problem").textContent = e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
+          : "Cannot join this world now, it may be full. Try again later.";
+        t.leave();
+      });
+      busy = false;
+      if (ok) done(t);
+    };
+    $("create").onclick = () => enter(topicOf());
+    $("start").onsubmit = (e) => { e.preventDefault(); enter(topicOf($("name").value)); };
+  });
+  $("start").hidden = true;
+  $("code").textContent = w.topic.slice("cursors/".length); // others type this to join; on a closed server they have it already
+  $("share").hidden = closed;
+  $("game").hidden = false;
   const dots = new Map();
 
   addEventListener("pointermove", (e) => w.me.set({ x: e.clientX / innerWidth, y: e.clientY / innerHeight }));

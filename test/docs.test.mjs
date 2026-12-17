@@ -34,7 +34,7 @@ test("code blocks say how they are checked", () => {
 test("JavaScript blocks type-check against the published types", () => {
   const dir = tmp();
   writeFileSync(dir + "/skwer.d.ts", readFileSync(root + "client/dist/skwer.d.ts"));
-  writeFileSync(dir + "/globals.d.ts", "declare const scene: any; declare const makeCarModel: any;");
+  writeFileSync(dir + "/globals.d.ts", "declare const scene: any; declare const makeCarModel: any; declare const topic: string;");
   const js = blocks.filter((b) => b.tag.startsWith("js"));
   js.forEach((b, i) => writeFileSync(`${dir}/b${i}.ts`, b.code + "\nexport {};\n"));
   writeFileSync(dir + "/tsconfig.json", JSON.stringify({ compilerOptions: { target: "ES2022", module: "ES2022", moduleResolution: "bundler", lib: ["ES2022", "DOM"], types: [], noEmit: true, strict: false } }));
@@ -77,9 +77,9 @@ test("the quick start page works in two windows", async () => {
   await new Promise((r) => web.once("listening", r));
   const br = await chrome();
   try {
-    const one = await page(br, `http://127.0.0.1:${web.address().port}/`);
-    await until(() => one.url().includes("#world-"), "topic in the address");
-    const two = await page(br, one.url());
+    const url = `http://127.0.0.1:${web.address().port}/`, one = await page(br, url), two = await page(br, url);
+    for (const p of [one, two]) { await p.fill("#name", "Test World"); await p.press("#name", "Enter"); await p.waitForSelector("#c:not([hidden])"); }
+    for (const p of [one, two]) assert.equal(new URL(p.url()).hash, "", "the world stays out of the address");
     await until(async () => {
       await one.mouse.move(100 + Math.random() * 5, 100); await two.mouse.move(300 + Math.random() * 5, 200);
       const seen = (p, x, y) => p.evaluate(([x, y]) => [...document.getElementById("c").getContext("2d").getImageData(x, y, 1, 1).data.slice(0, 3)].join(), [x, y]);
