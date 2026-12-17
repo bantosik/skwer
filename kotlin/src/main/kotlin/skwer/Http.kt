@@ -54,13 +54,15 @@ class Request(
             conn.out.flush()
         }
         continued = true
-        val o = ByteArrayOutputStream()
-        while (true) {
-            val b = readSome(limit + 1 - o.size()) ?: break
-            o.write(b)
-            if (o.size() > limit) return null
+        return withDeadline(conn.sock) {
+            val o = ByteArrayOutputStream()
+            while (true) {
+                val b = readSome(limit + 1 - o.size()) ?: break
+                o.write(b)
+                if (o.size() > limit) return@withDeadline null
+            }
+            o.toByteArray()
         }
-        return o.toByteArray()
     }
 
     private var chunkLeft = 0L
@@ -95,7 +97,9 @@ class Request(
     }
 
     /** Reads what the handler left of the body, so the next request can follow. False if too much is left. */
-    fun finishBody(): Boolean {
+    fun finishBody(): Boolean = withDeadline(conn.sock) { drain() }
+
+    private fun drain(): Boolean {
         if (!chunked && remaining > MAX_DRAIN) return false
         var n = 0L
         while (true) {
@@ -113,7 +117,11 @@ class Request(
         all.add("Date" to httpDate.format(ZonedDateTime.now(ZoneOffset.UTC)))
         if (status != 204 && status != 304 && status >= 200) all.add("Content-Length" to body.size.toString())
         if (closeAfter) all.add("Connection" to "close")
-        for ((k, v) in all.sortedBy { it.first }) sb.append(k).append(": ").append(v).append("\r\n")
+        for ((k, v) in all.sortedBy { it.first }) {
+            // A line break in a value would end the header and let whoever chose the value write the rest of the answer.
+            require(k.none { it < ' ' || it == '\u007f' } && v.none { it < ' ' && it != '\t' || it == '\u007f' }) { "control character in header $k" }
+            sb.append(k).append(": ").append(v).append("\r\n")
+        }
         sb.append("\r\n")
         conn.out.write(sb.toString().toByteArray())
         if (method != "HEAD" && status != 204 && status != 304) conn.out.write(body)
@@ -129,11 +137,14 @@ class Request(
 
     /** The router's redirect to the clean path or to a folder: temporary, as in Go's ServeMux. */
     fun redirect(to: String) {
-        val loc = if (query != null) "$to?$query" else to
+        val loc = location(to)
         if (method == "GET" || method == "HEAD")
             send(307, "text/html; charset=utf-8", "<a href=\"${htmlEscape(loc)}\">Temporary Redirect</a>.\n\n".toByteArray(), "Location" to loc)
         else respond(307, listOf("Location" to loc), ByteArray(0))
     }
+
+    /** A Location for a path as decoded from the request: encoded again, so it is a URL and holds no control characters. */
+    fun location(path: String) = escapePath(path) + if (query != null) "?$query" else ""
 
     companion object {
         val httpDate: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
@@ -145,6 +156,20 @@ class Request(
             505 to "HTTP Version Not Supported",
         )
     }
+}
+
+private val pathSafe = BooleanArray(128).also { ok ->
+    for (c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/!$&'()*+,;=:@") ok[c.code] = true
+}
+
+/** Percent-encodes a decoded path, as Go's URL.EscapedPath does: every byte but the plain ones. */
+fun escapePath(p: String): String {
+    val sb = StringBuilder()
+    for (b in p.toByteArray()) {
+        val c = b.toInt() and 0xff
+        if (c < 128 && pathSafe[c]) sb.append(c.toChar()) else sb.append('%').append("0123456789ABCDEF"[c shr 4]).append("0123456789ABCDEF"[c and 15])
+    }
+    return sb.toString()
 }
 
 fun htmlEscape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&#34;").replace("'", "&#39;")
@@ -190,6 +215,7 @@ fun readRequest(conn: Conn): Request? {
     if (parts.size != 3) throw BadRequest(400, "malformed HTTP request")
     val (method, target, proto) = parts
     if (!tokenRe.matches(method)) throw BadRequest(400, "invalid method")
+    if (target.any { it <= ' ' || it == '\u007f' }) throw BadRequest(400, "invalid request URI")
     if (proto != "HTTP/1.1" && proto != "HTTP/1.0") throw BadRequest(505, "unsupported protocol version")
     val headers = ArrayList<Pair<String, String>>()
     while (true) {
@@ -233,16 +259,15 @@ fun serveConn(sock: Socket, handler: (Request) -> Unit) {
     val conn = Conn(sock)
     try {
         while (true) {
-            sock.soTimeout = 10_000 // for the request head, and while idle between requests
+            // The wait for a request and its whole head take at most 10 s together, however slowly the bytes come.
             val r = try {
-                readRequest(conn) ?: return
+                withDeadline(sock) { readRequest(conn) } ?: return
             } catch (e: BadRequest) {
                 val msg = (e.message ?: "Bad Request")
                 conn.out.write("HTTP/1.1 ${e.status} ${Request.reasons[e.status] ?: "Bad Request"}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${e.status} $msg".toByteArray())
                 conn.out.flush()
                 return
             }
-            sock.soTimeout = 0
             handler(r)
             if (conn.hijacked) return
             if (!r.responded) r.respond(200, emptyList(), ByteArray(0))
@@ -381,6 +406,6 @@ object Static {
     }
 
     private fun localRedirect(r: Request, to: String) {
-        r.respond(301, listOf("Location" to (if (r.query != null) "$to?${r.query}" else to), "Cache-Control" to "no-cache"), ByteArray(0))
+        r.respond(301, listOf("Location" to r.location(to), "Cache-Control" to "no-cache"), ByteArray(0))
     }
 }

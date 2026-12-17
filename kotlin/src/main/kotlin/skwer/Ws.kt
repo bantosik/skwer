@@ -32,9 +32,12 @@ private val watchdog = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "write-de
     removeOnCancelPolicy = true
 }
 
-/** Runs a socket write that must be done within 10 seconds, as the first server's write deadline. */
-fun <T> withDeadline(sock: Socket, f: () -> T): T {
-    val t = watchdog.schedule({ runCatching { sock.close() } }, 10, TimeUnit.SECONDS)
+/**
+ * Runs f, closing the socket if it takes longer than ms in total. A timeout on each read is not enough: a client that
+ * sends one byte now and then would never reach it, and could keep a connection open for ever. Writes get 10 seconds.
+ */
+fun <T> withDeadline(sock: Socket, ms: Long = 10_000, f: () -> T): T {
+    val t = watchdog.schedule({ runCatching { sock.close() } }, ms, TimeUnit.MILLISECONDS)
     try {
         return f()
     } finally {
@@ -87,28 +90,34 @@ class WsConn(val sock: Socket, inp: InputStream, private val max: Int, @Volatile
         throw IOException(reason)
     }
 
+    /** Reads one frame and unmasks it. already is the size of the message so far, for the size limit. */
+    private fun readFrame(already: Int): Triple<Int, Boolean, ByteArray> {
+        val h0 = inp.readUnsignedByte()
+        val h1 = inp.readUnsignedByte()
+        val fin = h0 and 0x80 != 0
+        val op = h0 and 0x0f
+        var n = (h1 and 0x7f).toLong()
+        if (h0 and 0x70 != 0 || h1 and 0x80 == 0) fail(1002, "protocol error")
+        if (op >= OP_CLOSE && (!fin || n > 125)) fail(1002, "bad control frame")
+        when (n) {
+            126L -> n = inp.readUnsignedShort().toLong()
+            127L -> n = inp.readLong()
+        }
+        // a length of 2^63 or more reads as negative
+        if (n < 0 || n > max || already + n > max) fail(1009, "message too big")
+        val mask = ByteArray(4).also { inp.readFully(it) }
+        val p = ByteArray(n.toInt()).also { inp.readFully(it) }
+        for (i in p.indices) p[i] = (p[i].toInt() xor mask[i and 3].toInt()).toByte()
+        return Triple(op, fin, p)
+    }
+
     /** Returns the next whole text message. Control frames are answered here. */
     fun read(): ByteArray {
         var msg = ByteArray(0)
         var started = false
         while (true) {
-            sock.soTimeout = idleMs
-            val h0 = inp.readUnsignedByte()
-            val h1 = inp.readUnsignedByte()
-            val fin = h0 and 0x80 != 0
-            val op = h0 and 0x0f
-            var n = (h1 and 0x7f).toLong()
-            if (h0 and 0x70 != 0 || h1 and 0x80 == 0) fail(1002, "protocol error")
-            if (op >= OP_CLOSE && (!fin || n > 125)) fail(1002, "bad control frame")
-            when (n) {
-                126L -> n = inp.readUnsignedShort().toLong()
-                127L -> n = inp.readLong()
-            }
-            // a length of 2^63 or more reads as negative
-            if (n < 0 || n > max || msg.size + n > max) fail(1009, "message too big")
-            val mask = ByteArray(4).also { inp.readFully(it) }
-            val p = ByteArray(n.toInt()).also { inp.readFully(it) }
-            for (i in p.indices) p[i] = (p[i].toInt() xor mask[i and 3].toInt()).toByte()
+            // Each frame, including the wait for it, has to arrive within idleMs, as the first server's read deadline.
+            val (op, fin, p) = withDeadline(sock, idleMs.toLong()) { readFrame(msg.size) }
             when (op) {
                 OP_PING -> { write(OP_PONG, p); continue }
                 OP_PONG -> continue
