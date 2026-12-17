@@ -101,7 +101,7 @@ fetch the file again.
 13. While offline, `set` on a thing nobody owns is kept and sent on return, over newer values of the same fields. Change
     scores and anything else that matters with `update`.
 14. A topic works like a password: whoever knows it can read and change the world. Keep it after `#` in the page
-    address, which browsers never send to a server, and nowhere else: not in source code, page titles, console output,
+    address, which browsers never send to a server (a code of a closed server not even there), and nowhere else: not in source code, page titles, console output,
     logs, analytics, error reports or command lines. Make topics with `gameTopic` or `topicFromURL`, never write one down.
     A program without a page, such as a bot, reads it from a file only its user can read (recipe "NPC").
     A client can lie about everything, so do not use Skwer for prizes or ranking.
@@ -117,31 +117,38 @@ Each recipe runs as it is in a page with `skwer.js` next to it. In Node 22 save 
 
 ### Start screen: create or join a world
 
-The world is the part of the page address after `#`, so the address is the invitation. Without it, ask. Choosing sets the
-address, which reloads into the game. Complete page: /examples/coins/after.html.
+On an open server the world is the part of the page address after `#`, so the address is the invitation. Without it, ask,
+and join in place. On a closed server the world ends in a code, which is a secret: ask for it and keep it out of the
+address, also when it came in a link. Complete page: /examples/coins/after.html.
 
 ```js browser
 // <form><button type="button">Create a new world</button> <input required> <button>Join</button> <output></output></form>
 import { join, gameTopic } from "./skwer.js";
 const form = document.querySelector("form"), create = document.querySelector("button");
 const input = document.querySelector("input"), problem = document.querySelector("output");
+const { closed } = await fetch("http://localhost:8080/health").then((r) => r.json()).catch(() => ({}));
+create.hidden = closed; // a closed server makes no worlds for players
 
-const topicOf = (name) => { // a typed name, a pasted link, or undefined for a new secret world
+const topicOf = (name) => { // a typed name, a code, a pasted link, or undefined for a new secret world
   try { return gameTopic("my-game", name); }
-  catch { problem.textContent = "Use letters or digits, not too many, or paste a link to a world."; }
+  catch { problem.textContent = "Use letters or digits, or paste a link to a world."; }
 };
-const go = (topic) => { if (topic) location.hash = topic; };
-addEventListener("hashchange", () => location.reload());
-create.onclick = () => go(topicOf(undefined));
-form.onsubmit = (e) => { e.preventDefault(); go(topicOf(input.value)); };
-
-const topic = location.hash.length > 1 && topicOf(location.href);
-if (!topic) await new Promise(() => {}); // wait for a choice
-const w = join(`localhost:8080/${topic}`);
-await w.ready.catch((e) => { // refused, for example a wrong code on a closed server: say so and ask again
-  problem.textContent = e.message.includes("unknown_topic") ? "This world does not exist." : "Cannot join now, try again later.";
-  history.replaceState(null, "", location.pathname + location.search);
-  return new Promise(() => {});
+const w = await new Promise((done) => {
+  const enter = async (topic) => {
+    if (!topic) return;
+    const t = join(`localhost:8080/${topic}`);
+    if (await t.ready.then(() => false, () => true)) { // refused, for example a wrong code: say so and ask again
+      problem.textContent = closed ? "This world does not exist. Check the code." : "Cannot join now, try again later.";
+      return t.leave();
+    }
+    if (!closed) history.replaceState(null, "", "#" + topic); // the address is the invitation
+    done(t);
+  };
+  create.onclick = () => enter(topicOf(undefined));
+  form.onsubmit = (e) => { e.preventDefault(); enter(topicOf(input.value)); };
+  const linked = location.hash.length > 1 && topicOf(location.href);
+  if (closed) history.replaceState(null, "", location.pathname + location.search);
+  enter(linked);
 });
 form.hidden = true;
 ```

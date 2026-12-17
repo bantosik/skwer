@@ -72,7 +72,19 @@ test("coins on a closed server: no create button, a wrong code is explained, the
   }
   await p.fill("#name", code); await p.click("text=Join");
   await p.waitForSelector("#game:not([hidden])");
-  await p.context().close(); await s.stop();
+  assert.equal(new URL(p.url()).hash, "", "the code stays out of the address");
+  await p.context().close();
+  for (const [ex, game] of [["cursors.html", "#game:not([hidden])"], ["town/index.html", "#start[hidden]"]]) { // the other examples ask the same way
+    const q = await page(br, s.http + "/examples/" + ex);
+    await q.waitForSelector("#create", { state: "hidden" });
+    await q.fill("#name", "wrong"); await q.click("text=Join");
+    await q.waitForFunction(() => document.getElementById("problem").textContent.includes("does not exist"));
+    await q.fill("#name", code); await q.click("text=Join");
+    await q.waitForSelector(game, { state: "attached" });
+    assert.equal(new URL(q.url()).hash, "", "the code stays out of the address");
+    await q.context().close();
+  }
+  await s.stop();
 });
 
 test("coins before integration still runs", async () => {

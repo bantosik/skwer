@@ -18,35 +18,40 @@
 <script type="module">
   import { join, smooth, gameTopic } from "/skwer.js";   // this page lives on the Skwer server; elsewhere ship the file: "./skwer.js"
 
-  // 0. The world is the part of the address after #. Without one, ask. Choosing sets it, which reloads into the game.
+  // 0. Which world: typed into the form, or from a shared link (#name). On a closed server the code never goes in the address.
   const $ = (id) => document.getElementById(id);
+  const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
+  if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your world code"; }
   const topicOf = (name) => {
     try { return gameTopic("coins", name); }
-    catch { $("problem").textContent = "Use letters or digits, not too many, or paste a link to a world."; }
+    catch { $("problem").textContent = "Use letters or digits, or paste a link to a world."; }
   };
-  const go = (topic) => { if (topic) location.hash = topic; };
-  addEventListener("hashchange", () => location.reload());
-  $("create").onclick = () => go(topicOf());
-  $("start").onsubmit = (e) => { e.preventDefault(); go(topicOf($("name").value)); };
-  fetch("/health").then((r) => r.json()).then(({ closed }) => {                      // a closed server makes no worlds for players
-    if (!closed) return;
-    $("create").hidden = true;
-    $("ask").textContent = "Enter your world code or link";
+  const w = await new Promise((done) => {
+    let busy = false;
+    const enter = async (topic) => {
+      if (!topic || busy) return;
+      busy = true;
+      $("problem").textContent = "Connecting…";
+      const t = join(`${location.host}/${topic}`);
+      const ok = await t.ready.then(() => true, (e) => { // refused: say why and ask again
+        $("problem").textContent = e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
+          : "Cannot join this world now, it may be full. Try again later.";
+        t.leave();
+      });
+      busy = false;
+      if (!ok) return;
+      if (!closed) history.replaceState(null, "", "#" + topic); // an open world is shared by its link
+      $("start").hidden = true;
+      done(t);
+    };
+    $("create").onclick = () => enter(topicOf());
+    $("start").onsubmit = (e) => { e.preventDefault(); enter(topicOf($("name").value)); };
+    const linked = location.hash.length > 1 && topicOf(location.href);
+    if (closed) history.replaceState(null, "", location.pathname + location.search); // do not keep a code in the address
+    enter(linked);
   });
-  const topic = location.hash.length > 1 && topicOf(location.href);
-  if (!topic) await new Promise(() => {});                                           // wait for a choice
-  $("problem").textContent = "Connecting…";
-
-  const w = join(`${location.host}/${topic}`);                                       // 1. join
-  await w.ready.catch((e) => {                                                       // refused: say why and ask again
-    $("problem").textContent = e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
-      : "Cannot join this world now, it may be full. Try again later.";
-    history.replaceState(null, "", location.pathname + location.search);
-    return new Promise(() => {});
-  });
-  $("start").hidden = true;
   $("game").hidden = false;
-  $("copy").hidden = !navigator.clipboard;                                           // only on https and localhost
+  $("copy").hidden = closed || !navigator.clipboard;                                 // only on https and localhost; a code is not shared by link
   $("copy").onclick = () => navigator.clipboard.writeText(location.href).then(() => ($("copy").textContent = "Copied"));
 
   w.on("status", (s) => (document.getElementById("net").textContent = s === "live" ? "" : `(${s})`));

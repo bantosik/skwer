@@ -9,15 +9,27 @@
   #hint small { font-weight: 400 }
   .pad { position: fixed; bottom: 24px; display: flex; gap: 10px; user-select: none; -webkit-user-select: none }
   .pad button { width: 64px; height: 64px; border: 0; border-radius: 14px; background: #ffffff33; color: #fff; font: 700 22px system-ui; touch-action: none }
+  [hidden] { display: none !important }
+  #start { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; padding: 16px; background: #16213ECC; z-index: 1 }
+  #start h1, #start p { margin: 0 } #start div { display: flex; gap: 8px; max-width: 320px }
+  #start input, #start button { font: inherit; padding: 12px; min-width: 0; border: 0; border-radius: 8px } #start input { flex: 1 }
+  #start button { background: #FF6B2C; color: #10261D; cursor: pointer }
   #ride { position: absolute; right: 0; bottom: 76px; white-space: nowrap; width: auto; padding: 0 20px; background: #FF6B2C; color: #10261D; font-size: 18px }
 </style>
+<form id="start">
+  <h1>Town</h1>
+  <button type="button" id="create">Create a new town</button>
+  <label for="name" id="ask">or enter a town name or link</label>
+  <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
+  <p id="problem" role="alert"></p>
+</form>
 <div id="hint">WASD or arrows. E takes or leaves a car.<br><small id="net">connecting</small></div>
 <div class="pad" style="left:16px"><button data-k="ArrowLeft" aria-label="Turn left">◀</button><button data-k="ArrowRight" aria-label="Turn right">▶</button></div>
 <div class="pad" style="right:16px"><button id="ride" hidden>Get in</button><button data-k="ArrowDown" aria-label="Back">▼</button><button data-k="ArrowUp" aria-label="Forward">▲</button></div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
 <script type="module">
 import * as THREE from "three";
-import { join, smooth, topicFromURL } from "/skwer.js";
+import { join, smooth, gameTopic } from "/skwer.js";
 
 // ---- scenery: the same in every window, so it is not shared state ----
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -84,8 +96,42 @@ function makeCar(key) {
   return g;
 }
 
+// ---- which town ----
+renderer.render(scene, camera);
+// Which town: typed into the form, or from a shared link (#name). On a closed server the code never goes in the address.
+const $ = (id) => document.getElementById(id);
+const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
+if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your town code"; }
+const topicOf = (name) => {
+  try { return gameTopic("town", name); }
+  catch { $("problem").textContent = "Use letters or digits, or paste a link to a town."; }
+};
+const w = await new Promise((done) => {
+  let busy = false;
+  const enter = async (topic) => {
+    if (!topic || busy) return;
+    busy = true;
+    $("problem").textContent = "Connecting…";
+    const t = join(`${location.host}/${topic}`);
+    const ok = await t.ready.then(() => true, (e) => { // refused: say why and ask again
+      $("problem").textContent = e.message.includes("unknown_topic") ? "This town does not exist. Check the code."
+        : "Cannot join this town now, it may be full. Try again later.";
+      t.leave();
+    });
+    busy = false;
+    if (!ok) return;
+    if (!closed) history.replaceState(null, "", "#" + topic); // an open town is shared by its link
+    $("start").hidden = true;
+    done(t);
+  };
+  $("create").onclick = () => enter(topicOf());
+  $("start").onsubmit = (e) => { e.preventDefault(); enter(topicOf($("name").value)); };
+  const linked = location.hash.length > 1 && topicOf(location.href);
+  if (closed) history.replaceState(null, "", location.pathname + location.search); // do not keep a code in the address
+  enter(linked);
+});
+
 // ---- shared state ----
-const w = join(`${location.host}/${topicFromURL("town")}`);
 const net = document.getElementById("net"), ride = document.getElementById("ride");
 const say = () => (net.textContent = w.status !== "live" ? "connection lost, trying again" : w.peers.length ? `${w.peers.length + 1} people here` : "Open this address in a second window.");
 w.on("status", say); w.on("join", say); w.on("leave", say);
@@ -96,7 +142,6 @@ for (const [pattern, make] of [["player/*", makePerson], ["car/*", makeCar]]) {
   w.on("delete", pattern, (e) => { const m = models.get(e.key); if (m) scene.remove(m); models.delete(e.key); });
 }
 
-await w.ready;
 // The first visitor of an empty town parks the cars. Everyone else finds them where they were left.
 [[15, 6, 0], [15, -14, 0], [-15, 4, Math.PI], [-15, 30, Math.PI], [6, 15, Math.PI / 2], [-30, -15, -Math.PI / 2]].forEach(([x, z, rot], i) =>
   w.update(`car/${i + 1}`, (old) => (old ? undefined : { x, z, rot })));
