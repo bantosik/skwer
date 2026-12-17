@@ -51,6 +51,11 @@ CI then tests it, checks that the tag matches both versions, and publishes the i
 the npm package `@skwer/client@0.3.0` with provenance. A version with a hyphen, such as `0.3.0-rc.1`, goes to npm's `next` tag.
 npm trusts the workflow `ci.yml` of this repository in the environment `npm`, so there is no npm token to keep.
 
+Every commit merged to `main` also gets an image, `ghcr.io/bantosik/skwer:sha-<full commit hash>` (and `:main` for the
+newest), for amd64 only. A server that pins a commit, such as skwer.cloud, pulls that instead of building it. GitHub
+makes a new package private: once, after the first image is published, open the package `skwer` under Packages on your
+GitHub profile, Package settings, and change its visibility to public, so a server can pull it without a login.
+
 Setting that up, once: create the free npm organization `skwer` on npmjs.com (Add Organization, for public packages).
 npm allows trusted publishing only for a package that exists, so publish the first version by hand (`npm login`, then
 `npm publish` on `main`). Then on npmjs.com open the package, Settings, Trusted Publisher, GitHub
