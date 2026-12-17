@@ -16,6 +16,11 @@ updates:
     directory: /
     schedule: { interval: weekly }
     groups: { images: { patterns: ["*"] } }
+    ignore:
+      # The JDK's major version is the code's Java version (jvmTarget, jdeps --multi-release, setup-java in ci.yml) and
+      # must be one the Kotlin compiler knows: Kotlin 2.1 fails on JDK 25 with just "25.0.5.1". Move it by hand.
+      - dependency-name: eclipse-temurin
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: gradle # the Kotlin plugin and the Gradle wrapper
     directory: /kotlin
