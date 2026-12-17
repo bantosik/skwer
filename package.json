@@ -1,5 +1,5 @@
 {
-  "name": "skwer",
+  "name": "@skwer/client",
   "version": "0.2.0",
   "description": "Shared worlds for browser games: client for the Skwer server",
   "license": "MIT",
@@ -30,6 +30,9 @@
   "sideEffects": false,
   "engines": {
     "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc -p client && npm run server && npm run docs && npm run server",

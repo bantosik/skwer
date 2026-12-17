@@ -1,7 +1,7 @@
 # Every action is pinned to a commit and every tool to a version; Dependabot proposes updates (.github/dependabot.yml).
 # Tests every pull request and every push to main, and builds the container image.
 # A tag such as v0.3.0 also publishes the image as ghcr.io/<owner>/<repo>:0.3.0 and :0.3, for amd64 and arm64,
-# and the client as the npm package skwer 0.3.0, through npm's trusted publishing: no npm token is stored anywhere.
+# and the client as the npm package @skwer/client 0.3.0, through npm's trusted publishing: no npm token is stored anywhere.
 name: ci
 
 on:
@@ -100,6 +100,6 @@ jobs:
       - run: npm ci
       - name: Publish
         run: |
-          # A version such as 0.3.0-rc.1 goes to the "next" dist-tag, so `npm install skwer` keeps the last release.
+          # A version such as 0.3.0-rc.1 goes to the "next" dist-tag, so `npm install @skwer/client` keeps the last release.
           case "${GITHUB_REF_NAME#v}" in *-*) tag=next ;; *) tag=latest ;; esac
           npm publish --provenance --access public --tag "$tag"

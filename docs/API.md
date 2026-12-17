@@ -8,10 +8,10 @@ and `// =>` shows the checked result.
 import { join, smooth, gameTopic, topicFromURL } from "./skwer.js";
 ```
 
-With a bundler, install it from npm and import from `"skwer"` instead of `"./skwer.js"`:
+With a bundler, install it from npm and import from `"@skwer/client"` instead of `"./skwer.js"`:
 
 ```sh
-npm install skwer
+npm install @skwer/client
 ```
 
 Without one, download `/skwer.js` from your server and ship it with the game. Importing it from the server also works, but
