@@ -11,7 +11,7 @@ import { chrome, page } from "./browser.mjs";
 const names = ["llms.txt", "API.md", "PROTOCOL.md", "CONFIG.md"];
 const docs = Object.fromEntries(names.map((n) => [n, readFileSync(`${root}docs/${n}`, "utf8")]));
 docs["README.md"] = readFileSync(root + "README.md", "utf8");
-const go = ["main.go", "topic.go"].map((f) => readFileSync(root + f, "utf8")).join("\n");
+const server = ["Main.kt", "Topic.kt"].map((f) => readFileSync(`${root}kotlin/src/main/kotlin/skwer/${f}`, "utf8")).join("\n");
 const client = readFileSync(root + "client/src/skwer.ts", "utf8");
 
 const blocks = Object.entries(docs).flatMap(([file, text]) => {
@@ -96,7 +96,9 @@ test("CONFIG.md holds the real options", () => {
 
 test("every flag named in the documents exists", () => {
   const real = new Set([...docs["CONFIG.md"].matchAll(/^\| `(--[a-z-]+)`/gm)].map((m) => m[1]));
-  for (const [f, t] of Object.entries(docs)) for (const m of t.matchAll(/(?<![\w-])--[a-z][a-z-]+/g)) assert.ok(real.has(m[0]), `${f}: ${m[0]}`);
+  // In a line that runs docker or caddy, only what follows `serve` is ours.
+  const ours = (t) => t.split("\n").map((l) => (/\b(docker|caddy) /.test(l) ? l.split(/ serve\b/).slice(1).join(" ") : l)).join("\n");
+  for (const [f, t] of Object.entries(docs)) for (const m of ours(t).matchAll(/(?<![\w-])--[a-z][a-z-]+/g)) assert.ok(real.has(m[0]), `${f}: ${m[0]}`);
 });
 
 test("API.md covers the whole public API and nothing else", () => {
@@ -116,9 +118,9 @@ test("API.md covers the whole public API and nothing else", () => {
 
 test("PROTOCOL.md names every message, code and reason", () => {
   const p = docs["PROTOCOL.md"], need = new Set();
-  for (const m of go.matchAll(/case ((?:"[a-z]+"(?:, )?)+):/g)) for (const x of m[1].matchAll(/"([a-z]+)"/g)) need.add(x[1]);
+  for (const m of server.matchAll(/^ *((?:"[a-z]+"(?:, )?)+) ->/gm)) for (const x of m[1].matchAll(/"([a-z]+)"/g)) need.add(x[1]);
   for (const c of ["serve", "version", "config-docs"]) need.delete(c);
-  for (const re of [/T: +"(\w+)"/g, /(?:errMsg|evMsg|pongMsg)\{"(\w+)"/g, /refuse\("(\w+)"/g, /return (?:nil, )?"([a-z]+_?[a-z]+)"/g, /errCode = "(\w+)"/g]) for (const m of go.matchAll(re)) need.add(m[1]);
+  for (const re of [/\.s\("t", "(\w+)"\)/g, /(?:errMsg|peerMsg)\("(\w+)"/g, /(?:refuse|refusal)\("(\w+)"/g, /return (?:null to )?"([a-z]+_?[a-z]+)"/g, /errCode = "(\w+)"/g]) for (const m of server.matchAll(re)) need.add(m[1]);
   assert.ok(need.size > 25, "extraction still works: " + need.size);
   for (const x of need) assert.ok(p.includes("`" + x + "`"), `"${x}" is not in PROTOCOL.md`);
   for (const x of ["owned", "reserved", "too_big", "full", "rate", "conflict", "bad_key", "bad_value"]) assert.ok(docs["API.md"].includes("`" + x + "`"));

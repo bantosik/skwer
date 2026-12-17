@@ -58,6 +58,22 @@ test("coins: start screen creates a secret world, joins by link or name, and exp
   quiet(a, b, c); w.leave();
 });
 
+test("coins on a closed server: no create button, a wrong code is explained, the right one opens", async () => {
+  const token = "test-token-0123456789", s = await startServer(["--closed"], { env: { SKWER_ADMIN_TOKEN: token } });
+  const { code } = await (await fetch(s.http + "/admin/codes", { method: "POST", headers: { authorization: "Bearer " + token } })).json();
+  const p = await page(br, s.http + "/examples/coins/after.html");
+  await p.waitForSelector("#create", { state: "hidden" });
+  for (let i = 0; i < 2; i++) { // the same wrong code twice gives an answer twice
+    await p.fill("#name", "wrong"); await p.click("text=Join");
+    await p.waitForFunction(() => document.getElementById("problem").textContent.includes("does not exist"));
+    if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + "/closed.png" });
+    await p.evaluate(() => (document.getElementById("problem").textContent = ""));
+  }
+  await p.fill("#name", code); await p.click("text=Join");
+  await p.waitForSelector("#game:not([hidden])");
+  await p.context().close(); await s.stop();
+});
+
 test("coins before integration still runs", async () => {
   const a = await open("coins/before.html"); await sleep(200); quiet(a);
 });

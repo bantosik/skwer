@@ -64,7 +64,8 @@ Only top-level numbers glide: use `{ x, y, z }`, not `{ pos: [x, y, z] }`.
 ### `w.ready`
 
 Promise. Resolves when the whole world has arrived for the first time. Rejects when the server refuses, for example
-because the topic is full.
+because the topic is full, or does not exist on a closed server. The message holds the code, such as `topic_full` or
+`unknown_topic`.
 
 ### `w.id`
 
@@ -240,6 +241,7 @@ Reasons the server gives in `reject`, and in the errors of `claim` and `update`:
 | `reserved` | `player/...` of another person. |
 | `too_big` | Larger than `--max-value`. |
 | `full` | The topic has `--max-entities` entities. |
+| `quota` | Closed server: the worlds of this code have used up their space. Making things smaller or deleting them still works. |
 | `rate` | More than `--rate` messages per second. |
 | `bad_key`, `bad_value`, `bad_message` | Malformed message. The client checks this first, so it means a bug in a custom client. |
 | `conflict` | Changed meanwhile. Only on the wire: `update` retries by itself. |

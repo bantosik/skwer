@@ -1,13 +1,16 @@
 # Skwer
 
 Shared worlds for browser games, as simple as ntfy: pick a topic, and everyone who opens it is in the same world.
-One Go binary, one JavaScript module, no accounts, no dependencies.
+One server jar, one JavaScript module, no accounts, no dependencies.
 
 ```sh
-go run . serve
+npm run server && bin/skwer serve
 ```
 
-The built client is in the repository, so Go is all you need. Open http://localhost:8080 and one of the examples in two windows.
+The server is written in Kotlin and needs Java 21 or newer; Gradle comes with it. The built client is in the repository.
+Without Java: `docker build -t skwer . && docker run -p 8080:8080 -v skwer-data:/data skwer`, see
+[docs/CONFIG.md](docs/CONFIG.md#running-in-a-container).
+Open http://localhost:8080 and one of the examples in two windows.
 
 A game ships its own copy of the client, `/skwer.js`, and only connects to the server. It does not run code from it.
 
@@ -19,12 +22,13 @@ A game ships its own copy of the client, `/skwer.js`, and only connects to the s
 
 ## Development
 
-Needs Go 1.24 and Node 22. `client/dist` is committed, because the Go binary embeds it: run the build before you commit.
+Needs Java 21 and Node 22. The server is in `kotlin/`, without libraries besides the Kotlin standard library.
+`client/dist` is committed, because the server jar contains it: run the build before you commit.
 
 ```sh
 npm install
 npx playwright install chromium   # for the browser tests, or set CHROME_PATH to an installed Chrome
-npm run build   # client, configuration table, server
+npm run build   # client, server, configuration table
 npm test        # engine, documentation, examples
 npm run check:3d -- ../my-folder   # grades an agent's game, see experiment/
 ```
@@ -35,8 +39,9 @@ are type-checked, and an option, call, message or error that is missing from the
 ## Limits of this version
 
 - Clients are trusted about what they own. There is no item ledger yet, so nothing here is safe to trade or to rank.
-- `w.player` identifies a browser, but there are no roles, bans or invitations.
-- One process per server. There is no limit on topics per address, so do not leave it open to strangers.
+- `w.player` identifies a browser, but there are no roles or bans inside a world.
+- One process per server. For strangers run it with `--closed`, see [docs/CONFIG.md](docs/CONFIG.md#closed-server): then only codes
+  you made open a world. There is no limit on connections per address yet.
 
 ## Licence
 
