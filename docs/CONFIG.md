@@ -95,25 +95,102 @@ closed stay on disk, but nobody can open them.
 
 ## Spaces and tickets
 
-Codes make the world's name its password. A space keeps the two apart: its topics are plain names, safe to show and share,
-and getting in takes a **ticket**, a short-lived token that names the topic, the role and usually the player. A space owns
-every topic under its prefix, such as `town/`, and holds the limits that codes hold. On a closed server a topic under a
-space's prefix follows the space's rules only; every other topic still needs a code.
+With codes, the world's name is its password: `town/k3v9...` is both. Anyone who sees the name can get in, and you cannot
+let one person in without telling them the name. A **space** keeps the two apart:
+
+- The space owns every topic that starts with its **prefix**, such as `town/`. Those topics are plain names like
+  `town/bartek-world`: safe to show, link and list.
+- To enter one, a client needs a **ticket**: a signed pass, valid for minutes, that names the topic, the role (`play` or
+  `watch`) and the player. The server checks it when the client joins.
+- The space also holds the limits (players, storage) that all its worlds share, like a code does.
+
+On a closed server, a topic under a space's prefix follows only that space's rules. Every other topic still needs a code,
+so codes and spaces can be used side by side. Below is the usual setup, one step at a time. All calls use the admin token,
+so run them from your own machine or your backend, never from a page.
+
+### 1. Make a space for your game
+
+Do this once per game (or per customer). You choose the prefix; it must not overlap another space's.
 
 ```sh
 A="Authorization: Bearer $SKWER_ADMIN_TOKEN"
-curl -H "$A" -d '{"prefix":"town/","note":"Town","open":[{"topic":"town/lobby/*","role":"watch"}]}' http://localhost:8080/admin/spaces
-curl -H "$A" -d '{"topic":"town/bartek-*","uses":5,"expires":"2027-01-31T00:00:00Z"}' http://localhost:8080/admin/spaces/ID/invites
+curl -H "$A" -d '{"prefix":"town/","note":"Town game","maxPeers":50}' http://localhost:8080/admin/spaces
+```
+
+The answer holds the space's `id`, such as `sp_3f9a1c2b7d4e`. You need it in every later call (written `ID` below).
+From now on `town/anything` is refused with `no_ticket` until you choose a way in. Pick one or more of 2a, 2b and 2c.
+
+### 2a. Hand out access codes (games without a backend)
+
+Use this when your game is only a page. You make a code, give it to a player (in an email, a chat message, on paper), and
+they type it into the game's start form next to the world name. Here the code opens every world whose name starts with
+`town/bartek-`, for at most 5 different players, until the end of January:
+
+```sh
+curl -H "$A" -d '{"topic":"town/bartek-*","uses":5,"expires":"2027-01-31T00:00:00Z","note":"Bartek and friends"}' \
+  http://localhost:8080/admin/spaces/ID/invites
+```
+
+The answer holds the `code`. It is shown only this once; the server keeps just its hash. When a player joins with it, this
+happens without anything more from you:
+
+1. The page calls `join("host/town/bartek-world", { access: { invite: code } })`.
+2. The library sends the code, the topic and a signature by the player's key to `POST /tickets` (in the body, never the address).
+3. The server checks the code, its topic, uses and expiry, counts the player, and answers with a ticket for that player and topic.
+4. The library opens the WebSocket and shows the ticket in `hello`. It asks for a new ticket by itself when it reconnects later.
+
+Remove a code with `DELETE /admin/spaces/ID/invites/IID`: nobody new gets in with it, and the worlds stay.
+
+### 2b. Sign tickets in your own backend (games with a login)
+
+Use this when your game already knows who its players are. Your server decides who may enter which world and signs the
+ticket itself; this server only checks the signature. First make a key pair:
+
+```sh
+skwer keys
+```
+
+It prints `private` and `public`. Keep `private` in your backend's secrets (it never comes here) and register `public` on
+the space:
+
+```sh
+curl -H "$A" -X PATCH -d '{"keys":["<public>"]}' http://localhost:8080/admin/spaces/ID
+```
+
+Then the page calls `join(..., { access: { ticket: fn } })`; `fn` asks your backend, which checks the login and answers
+with `signTicket(...)` from [examples/sign-ticket.mjs](/examples/sign-ticket.mjs). The recipe "Closed server with spaces"
+in [llms.txt](llms.txt) has both sides. To change keys, register the new one next to the old, switch your backend, then
+remove the old one with the same `PATCH`: tickets signed by a removed key stop working at the next join.
+
+### 2c. Leave some topics open (lobbies, demos)
+
+Use this for a place anyone may look into or play in without a ticket. Here everyone may watch the lobby worlds, but not
+change them:
+
+```sh
+curl -H "$A" -X PATCH -d '{"open":[{"topic":"town/lobby/*","role":"watch"}]}' http://localhost:8080/admin/spaces/ID
+```
+
+### 3. Watch what happens, and act
+
+The space keeps a log of who redeemed which code, from where, and what was refused:
+
+```sh
 curl -H "$A" http://localhost:8080/admin/spaces/ID/events
 ```
 
-There are three ways in, and a space can use any of them:
+A code used by many different players from many addresses has probably leaked: remove it and make a new one. To send one
+player away (their id is `w.player` in the game, or `player` in the events), ban them:
 
-| Way | Who signs the ticket | For |
-|---|---|---|
-| Access code (invite) | This server, at `POST /tickets` | Static games: the player types a world name and the code, `join(..., { access: { invite } })` swaps it for a ticket. |
-| Your backend | Your server, with a key from `skwer keys` whose `public` half is in the space's `keys` | Games with their own login. `join(..., { access: { ticket } })` asks your backend; [examples/sign-ticket.mjs](/examples/sign-ticket.mjs) signs. |
-| Open topic | Nobody | Lobbies and demos: an `open` rule gives a role to everyone. |
+```sh
+curl -H "$A" -d '{"player":"p_..."}' http://localhost:8080/admin/spaces/ID/bans
+```
+
+They are disconnected from every world of the space and refused until you `DELETE /admin/spaces/ID/bans/p_...`.
+Player ids are made by the players' own browsers, so a new browser is a new player: with access codes, a ban slows
+someone down and removing the code stops them. Where a ban must hold, use 2b, where your login decides.
+
+### Reference
 
 | Call | Does |
 |---|---|
@@ -126,13 +203,9 @@ There are three ways in, and a space can use any of them:
 | `GET /admin/spaces/ID/events` | The last 1000 events of the space: `redeem` and `redeem_refused` (with `invite`, `player`, `from` address and the refusal `code`), `join_refused` (a ticket that did not fit), `invite_made`, `invite_removed`, `ban`, `unban`. Never a code, ticket or key. They are in memory only; each is also a line starting with `audit` in the server log. |
 | `POST /admin/spaces/ID/bans` `{"player":"p_..."}`, `DELETE /admin/spaces/ID/bans/PLAYER` | Sends a player away from every world of the space and refuses them until the ban is removed. |
 
-A ticket made from an access code is bound to the player who redeemed it, who proves it with a signature by their key,
-and lasts `--ticket-ttl`. It is checked when a
-client joins, not while it plays; the client gets a new one by itself when it reconnects. An access code with `uses` counts
-players, so the same player coming back does not use it up. `POST /tickets` takes 30 tries per address and minute.
-Player ids are made by the players' own browsers, so a new browser is a new player: a ban on the access-code path slows
-someone down, removing the code stops them. Where it must hold, let your backend sign tickets behind its own login.
-Watch the events for a code redeemed by many players from many addresses: it has probably leaked.
+A ticket from an access code lasts `--ticket-ttl` and is checked only when a client joins, so it never ends a game in
+progress. An access code with `uses` counts players, so the same player coming back does not use it up. `POST /tickets`
+takes 30 tries per address and minute.
 
 Spaces and their access codes (only hashes) are in `spaces.json` in `--data`, their worlds in `codes/ID/`, and the key this
 server signs tickets with in `ticket-key`. Back them up with the rest.
