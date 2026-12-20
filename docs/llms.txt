@@ -213,7 +213,8 @@ const w = join("localhost:8080/chess/game-1", {
   access: {
     ticket: async (req) => {
       const r = await fetch("/api/skwer-ticket", { method: "POST", body: JSON.stringify(req) }); // your login cookie goes along
-      if (!r.ok) throw new Error("not allowed"); // the page shows it as a failed connection and tries again
+      if (r.status === 403) return ""; // not allowed: w.ready rejects with no_ticket
+      if (!r.ok) throw new Error("login server: " + r.status); // out of reach: the library asks again
       return r.text();
     },
   },
@@ -227,7 +228,8 @@ In your game backend (Node 22, with /examples/sign-ticket.mjs copied next to it)
 import { signTicket } from "./sign-ticket.mjs";
 app.post("/api/skwer-ticket", requireLogin, express.json({ type: "*/*" }), (req, res) => {
   const { topic, host, player } = req.body;
-  if (!topic.startsWith("chess/") || !mayPlay(req.user, topic)) return res.sendStatus(403); // your rules
+  // A ticket for "chess/*" would open every game, so never sign a * that came from a page.
+  if (!topic.startsWith("chess/") || topic.includes("*") || !mayPlay(req.user, topic)) return res.sendStatus(403); // your rules
   res.type("text").send(signTicket(process.env.SKWER_TICKET_KEY, { space: "sp_...", host, topic, player }));
 });
 ```
@@ -472,6 +474,7 @@ Events are not stored. Whoever is offline or joins later does not get them.
 | A thing slides across the map when it should teleport | `smooth` without `snap` |
 | `Failed to resolve module` or a CORS error for `skwer.js` | The file is not next to the page, or the page was opened from `file://`. Serve the folder. |
 | `refused: unknown_topic` | The server is closed and no space owns this topic: check the game prefix with the operator. |
+| `refused: open_server` | `join` got an access code, but the server runs without `--closed`: leave out `access`, or start it with `--closed`. |
 | `refused: no_ticket`, `bad_invite`, `wrong_topic` | The topic belongs to a space: pass `access` to `join` with an access code that opens this topic. |
 | `refused: address_full` | Too many tabs or players from one address, see `--ip-conns` in /docs/CONFIG.md |
 | Two windows do not see each other | Different topic or server. Open the second window with the first one's Copy link, do not retype or print the topic. |

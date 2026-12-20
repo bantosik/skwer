@@ -50,15 +50,18 @@ space (tickets from a game backend) or the server's own key (tickets from `POST 
 ```text
 C  POST /tickets  {"invite":"k3v9...","topic":"town/home","pub":"...","ts":1797400000,"sig":"..."}   (a guest sends "guest":"..." instead of pub, ts, sig)
 S  200 {"ticket":"eyJ...","exp":1797400900,"role":"play","topic":"town/home"}
-S  4xx {"error":"...","code":"bad_invite"}   codes: bad_invite, invite_expired, invite_used_up, wrong_topic, banned, origin, auth, rate, bad_topic, bad_request
+S  4xx {"error":"...","code":"bad_invite"}   codes: bad_invite, invite_expired, invite_used_up, wrong_topic, banned, origin, auth, clock, rate, bad_topic, bad_request, open_server
 ```
 
 The ticket is made out to one player, so the request proves who the player is:
 
 - With a key pair: `pub` is the public key, as in `hello`. `ts` is the current Unix time in seconds; the server accepts
-  2 minutes of difference. `sig` signs these lines joined with `\n`: `skwer-ticket-v1`, the host, the topic, `ts`, and the
+  2 minutes of difference. Otherwise the code is `clock` and `now` in the answer is the server's time: sign again with it.
+  `sig` signs these lines joined with `\n`: `skwer-ticket-v1`, the host in lower case, the topic, `ts`, and the
   lower-case hex SHA-256 of the access code after trimming spaces and lower-casing it.
 - As a guest: `guest` is the same secret the client sends in `hello`.
+
+A server without `--closed` answers 404 with the code `open_server`.
 
 ## Client to server
 

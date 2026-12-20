@@ -44,7 +44,7 @@ Durations look like `500ms`, `10s`, `1h`.
 | `/skwer.js`, `/skwer.d.ts` | Client and its types, to download into your game. Any page may also import them. |
 | `/llms.txt`, `/docs/API.md`, `/docs/PROTOCOL.md`, `/docs/CONFIG.md`, `/docs/CONCEPTS.md` | This documentation |
 | `/admin/spaces` | Admin API, only with `--closed`, see below |
-| `/tickets` | Swaps an access code for a ticket, only with `--closed` |
+| `/tickets` | Swaps an access code for a ticket. Without `--closed` it only answers `open_server`. |
 | `/examples/` | Example games |
 | `/health` | `{"ok":true,"closed","version","saves","topics","clients"}`. `saves` is false with `--data ""`. Does not name topics. |
 
@@ -203,9 +203,9 @@ All calls need the header `Authorization: Bearer $SKWER_ADMIN_TOKEN`. Errors are
 | `PATCH /admin/spaces/ID` | Changes `note`, `maxPeers`, `maxBytes`, `keys`, `open` or `origins`. Each given field replaces the old value. |
 | `DELETE /admin/spaces/ID` | Disconnects everyone and **deletes all worlds of the space for good**. |
 | `POST /admin/spaces/ID/invites` | Makes an access code. `topic` is required: one topic, or a prefix ending in `*` (`town/*` for the whole space). Optional: `role` (`play` or `watch`), `uses` (number of different players, 0 for no limit), `expires` (RFC 3339 time), `note`. **The answer is the only place the code appears.** |
-| `GET /admin/spaces/ID/invites` | Lists the access codes, without the codes themselves, with `used` counts. |
+| `GET /admin/spaces/ID/invites` | Lists the access codes, without the codes themselves, with `used`: the number of different players, or for a code without a limit the number of redemptions, returning players included. |
 | `DELETE /admin/spaces/ID/invites/IID` | Deletes an access code. Worlds stay. Tickets made from it before stay valid until they expire. |
-| `GET /admin/spaces/ID/events` | The last 1000 events: `redeem`, `redeem_refused`, `join_refused`, `invite_made`, `invite_removed`, `ban`, `unban`, with `player`, `from` (address), `invite` and the refusal `code`. Never an access code, ticket or key. Kept in memory; each event is also a line starting with `audit` in the Skwer server's log. |
+| `GET /admin/spaces/ID/events` | The last 1000 refusals (`redeem_refused`, `join_refused`) and, kept apart so that refusals cannot push them out, the last 1000 of `redeem`, `invite_made`, `invite_removed`, `ban` and `unban`. Each with `player`, `from` (address), `invite` and the refusal `code`. Never an access code, ticket or key. Kept in memory; each event is also a line starting with `audit` in the Skwer server's log. |
 | `POST /admin/spaces/ID/bans` | `{"player":"p_..."}`. Disconnects the player from every world of the space and refuses them from then on. |
 | `DELETE /admin/spaces/ID/bans/PLAYER` | Lifts a ban. |
 

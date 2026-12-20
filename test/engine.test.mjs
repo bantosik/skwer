@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { gameTopic, join, smooth } from "../client/dist/skwer.js";
-import { startServer, flakyProxy, until, sleep, tmp, root } from "./lib.mjs";
+import { startServer, flakyProxy, freePort, until, sleep, tmp, root } from "./lib.mjs";
 import { execFileSync } from "node:child_process";
 
 let srv;
@@ -449,7 +449,7 @@ test("spaces: a game backend signs its own tickets, bound to one player and one 
   await assert.rejects(enter("chess/game-1", s.host, { access: { ticket: ticket({ ttl: -600 }) } }), /ticket_expired/);
   const other = JSON.parse(execFileSync(root + "bin/skwer", ["keys"], { encoding: "utf8" }));
   await assert.rejects(enter("chess/game-1", s.host, { access: { ticket: async (r) => signTicket(other.private, { space: sp.id, host: r.host, topic: r.topic }) } }), /signature/);
-  (await enter("chess/game-9", s.host, { access: { ticket: ticket({ topic: "chess/*", role: "watch" }) } })).leave();
+  (await enter("chess/game-9", s.host, { access: { ticket: ticket({ topic: "chess/*", role: "watch", pattern: true }) } })).leave();
   // rotating the key: old tickets stop working at the next join
   assert.equal((await s.api("PATCH", `/${sp.id}`, { keys: [other.public], maxPeers: 5 })).maxPeers, 5);
   await assert.rejects(enter("chess/game-1", s.host, { access: { ticket: ticket() } }), /signature/);
@@ -527,6 +527,118 @@ test("spaces: spaces, invites and the ticket key survive a restart; deleting a s
   assert.equal((await s.api("DELETE", `/${sp.id}`)).status, 204);
   assert.ok(!existsSync(`${data}/spaces/${sp.id}`));
   await assert.rejects(enter("town/home", s.host, { access: { invite: inv.code } }), /unknown_topic|bad_invite/);
+  await s.stop();
+});
+
+// ---- found by the review of spaces ----
+
+const captured = async (name, run) => { // runs with console[name] collected instead of printed
+  const real = console[name], lines = [];
+  console[name] = (...a) => lines.push(a.join(" "));
+  try { await run(lines); } finally { console[name] = real; }
+  return lines;
+};
+
+/** A client made by hand, so that a test can stop it from reading. Resolves with its first answer to hello. */
+const rawHello = (s, hello) => new Promise((done) => {
+  const c = net.connect(s.port, "127.0.0.1"), body = Buffer.from(JSON.stringify({ t: "hello", v: 1, ...hello }));
+  let got = "", sent = false;
+  c.on("error", () => {});
+  c.write(`GET /ws HTTP/1.1\r\nHost: ${s.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n`);
+  c.on("data", (d) => {
+    got += d.toString("latin1");
+    if (!sent && got.includes("challenge")) { sent = true; c.write(Buffer.concat([Buffer.from([0x81, 0xfe, body.length >> 8, body.length & 255, 0, 0, 0, 0]), body])); }
+    if (/"t":"(welcome|err)"/.test(got)) done({ c, got });
+  });
+});
+
+test("spaces: banning a client that stopped reading does not hold up its world", async () => {
+  const s = await spaceServer(["--rate", "5000"]), sp = await s.api("POST", "", { prefix: "a/", open: [{ topic: "a/*" }] });
+  const a = await enter("a/w", s.host), b = await enter("a/w", s.host, { identity: "guest" });
+  const { c, got } = await rawHello(s, { topic: "a/w", guest: "a guest that will stall" });
+  c.pause();
+  const player = /"player":"(g_[^"]+)"/.exec(got.slice(got.indexOf('"welcome"')))[1];
+  for (let i = 0; i < 400; i++) { a.send("big", "x".repeat(3000)); if (i % 20 === 0) await sleep(5); }
+  await sleep(300);
+  assert.equal((await s.api("POST", `/${sp.id}/bans`, { player })).status, 201);
+  let seen = 0; b.on("event", "after", () => seen++);
+  a.send("after");
+  await until(() => seen, "the world goes on", 2000);
+  c.destroy(); a.leave(); b.leave(); await s.stop();
+});
+
+test("spaces: bans are answered, and hold, while players join and leave", async () => {
+  const s = await spaceServer(["--ip-conns", "500"]), sp = await s.api("POST", "", { prefix: "a/", maxPeers: 500, open: [{ topic: "a/*" }] });
+  let on = true, n = 0;
+  const churn = Array.from({ length: 20 }, async () => { while (on) { const w = join(`${s.host}/a/w${n++}`, { identity: "guest" }); await w.ready.catch(() => {}); w.leave(); } });
+  for (let i = 0; i < 150; i++) {
+    const guest = `racing guest number ${i}`, player = "g_" + (await import("node:crypto")).createHash("sha256").update(guest).digest().subarray(0, 12).toString("base64url");
+    const [{ c }, r] = await Promise.all([rawHello(s, { topic: "a/race", guest }), s.api("POST", `/${sp.id}/bans`, { player })]);
+    assert.equal(r.status, 201);
+    let closed = false; c.once("close", () => (closed = true));
+    if (c.destroyed) closed = true;
+    await until(() => closed, "banned while joining, ban " + i, 3000);
+  }
+  on = false; await Promise.all(churn); await s.stop();
+});
+
+test("spaces: refused joins do not push redemptions out of the audit log", async () => {
+  const s = await spaceServer(["--ip-conns", "200"]), sp = await s.api("POST", "", { prefix: "a/" });
+  const inv = await s.api("POST", `/${sp.id}/invites`, { topic: "a/*" });
+  assert.equal((await s.redeem({ invite: inv.code, topic: "a/w", guest: "x".repeat(20) })).status, 200);
+  for (let i = 0; i < 21; i++) await Promise.all(Array.from({ length: 50 }, async () => (await rawHello(s, { topic: "a/w", guest: "x".repeat(20), ticket: "junk" })).c.destroy()));
+  const kinds = (await s.api("GET", `/${sp.id}/events`)).events.map((e) => e.kind);
+  assert.deepEqual(kinds.slice(0, 2), ["invite_made", "redeem"]);
+  assert.equal(kinds.filter((k) => k === "join_refused").length, 1000);
+  await s.stop();
+});
+
+test("spaces: a ticket signed with a replaced key is swapped for a fresh one", async () => {
+  const { signTicket } = await import("../examples/sign-ticket.mjs");
+  const keys = () => JSON.parse(execFileSync(root + "bin/skwer", ["keys"], { encoding: "utf8" }));
+  const one = keys(), two = keys(), port = await freePort(), p = await flakyProxy(port);
+  const s = await spaceServer(["--host", p.host], { port }), sp = await s.api("POST", "", { prefix: "chess/", keys: [one.public] });
+  let now = one, asked = 0;
+  const w = await enter("chess/1", p.host, { access: { ticket: (r) => { asked++; return signTicket(now.private, { space: sp.id, ...r }); } } });
+  now = two; await s.api("PATCH", `/${sp.id}`, { keys: [two.public] });
+  p.cut();
+  await until(() => asked === 2 && w.status === "live", "back with a new ticket", 8000);
+  assert.throws(() => signTicket(two.private, { space: sp.id, host: p.host, topic: "chess/*" }), /many worlds/);
+  w.leave(); p.close(); await s.stop();
+});
+
+test("spaces: an access code works with a wrong clock and with capitals in --host", async () => {
+  const port = await freePort(), s = await spaceServer(["--host", `LocalHost:${port}`], { port });
+  const sp = await s.api("POST", "", { prefix: "a/" }), inv = await s.api("POST", `/${sp.id}/invites`, { topic: "a/*" });
+  const real = Date.now;
+  try {
+    for (const off of [0, 3 * 3600_000, -3 * 3600_000]) {
+      Date.now = () => real() + off;
+      const w = join(`localhost:${port}/a/w`, { access: { invite: inv.code } }); open.push(w);
+      await w.ready; w.leave();
+    }
+  } finally { Date.now = real; }
+  await s.stop();
+});
+
+test("an access code on an open server, and a backend's no, reject ready; a backend that is down is asked again", async () => {
+  await assert.rejects(enter("a/w", srv.host, { access: { invite: "abc" } }), /open_server/);
+  await assert.rejects(enter("a/w", srv.host, { access: { ticket: () => "" } }), /no_ticket/);
+  const warned = await captured("warn", async () => {
+    let n = 0; const w = join(`${srv.host}/${topic()}`, { access: { ticket: () => { if (n++ < 2) throw new Error("backend is down"); return "any"; } } }); open.push(w);
+    await w.ready;
+  });
+  assert.deepEqual(warned, ["skwer: got no ticket, trying again: backend is down"]);
+});
+
+test("spaces: uses of a code survive a restart, with and without a limit", async () => {
+  const data = tmp(); let s = await spaceServer([], { data });
+  const sp = await s.api("POST", "", { prefix: "a/" });
+  const codes = [await s.api("POST", `/${sp.id}/invites`, { topic: "a/*" }), await s.api("POST", `/${sp.id}/invites`, { topic: "a/*", uses: 9 })];
+  const all = await Promise.all(Array.from({ length: 12 }, (_, i) => s.redeem({ invite: codes[i % 2].code, topic: "a/w", guest: `guest number ${i}......` })));
+  assert.ok(all.every((r) => r.status === 200));
+  await s.stop(); s = await spaceServer([], { data });
+  assert.deepEqual((await s.api("GET", `/${sp.id}/invites`)).invites.map((i) => i.used), [6, 6]);
   await s.stop();
 });
 

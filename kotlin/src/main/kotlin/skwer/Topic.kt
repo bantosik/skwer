@@ -148,7 +148,7 @@ fun asObject(v: ByteArray): Map<String, ByteArray>? {
 }
 
 /** A topic is an actor: everything below inbox is touched only by its own thread. */
-class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?) {
+class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?, private val bans: Set<String> = emptySet()) {
     val inbox = ArrayBlockingQueue<() -> Unit>(256)
     val done = CountDownLatch(1) // counted down when run() has ended
     var refs = 0 // open sockets, guarded by hub.mu
@@ -274,6 +274,8 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     /** Joins a socket to the world, as a new session or as a returning one. Returns the session or an error code. */
     fun attach(cl: Client, player: String, resume: String, since: ULong, role: String = "play"): Pair<Session?, String> {
         if (closing) return null to "shutting_down"
+        // Checked again here: the ban may have come after the ticket was checked, and its kick may have run before this.
+        if (player in bans) return null to "banned"
         val back = if (resume == "") null else sessions.values.lastOrNull { it.resume == resume && it.player == player }
         val full = back == null
         val s: Session
@@ -310,8 +312,10 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
             if (s.player != player) continue
             s.cl?.let {
                 it.dead.set(true)
-                it.ws.close(1008, "banned")
+                // Closing waits for a write that is stuck on a client that stopped reading: the world must not wait with it.
+                Thread.ofVirtual().start { it.ws.close(1008, "banned") }
             }
+            s.cl = null // whatever it still sends is ignored
             leave(id)
         }
     }
@@ -557,6 +561,8 @@ class Hub(val cfg: Config) {
     val topics = HashMap<String, Topic>()
     val spaces = LinkedHashMap<String, Space>() // by id
     lateinit var serverKey: ServerKey
+    val spacesStore = SpacesStore(spacesFile())
+    var spacesDue = false // a save by saveSpacesSoon is waiting, guarded by mu
     private var closed = false // stopping
     val conns = AtomicLong()
     val lost = AtomicLong() // worlds that could not be written before the server stopped
@@ -583,16 +589,18 @@ class Hub(val cfg: Config) {
     /** Returns the running topic and holds a reference until release. */
     fun get(name: String, ticket: String = "", player: String = "", origin: String = "", host: String = "", from: String = ""): Got {
         val hash = topicHash(name)
+        val proof = if (cfg.closed && ticket != "") checkSignature(name, ticket) else null // slow, so not under mu
         mu.withLock {
             if (closed) return refusal("shutting_down", "the server is stopping")
             var c: Budget? = null
             var dir = cfg.data
             var role = "play"
+            var bans: Set<String> = emptySet()
             if (cfg.closed) {
                 val sp = spaceOf(name)
                 if (sp != null) {
                     val a = try {
-                        admit(sp, name, ticket, player, origin, host)
+                        admit(sp, name, ticket, proof, player, origin, host)
                     } catch (e: BadTicket) {
                         if (e.code != "no_ticket") audit(sp, "join_refused", "code" to e.code, "topic" to name, "player" to player, "from" to from)
                         return refusal(e.code, e.message!!)
@@ -600,12 +608,13 @@ class Hub(val cfg: Config) {
                     c = a.budget
                     dir = a.dir
                     role = a.role
+                    bans = sp.bans
                 } else return refusal("unknown_topic", "no space owns this topic")
             }
             var t = topics[hash]
             if (t == null) {
                 if (topics.size >= cfg.maxTopics) return refusal("server_full", "too many worlds are open now")
-                t = Topic(this, hash, dir, c)
+                t = Topic(this, hash, dir, c, bans)
                 try {
                     t.load()
                 } catch (e: Exception) {
@@ -636,6 +645,7 @@ class Hub(val cfg: Config) {
             if (!t.inbox.offer(f)) Thread.ofVirtual().start { t.inbox.put(f) }
         }
         for (t in open) t.done.await()
+        flushSpaces()
     }
 }
 

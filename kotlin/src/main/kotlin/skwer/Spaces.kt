@@ -24,6 +24,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 val ROLES = listOf("play", "watch")
@@ -67,9 +68,22 @@ class Space(
     var keys: List<String>, var open: List<OpenRule>, var origins: List<String>,
     val budget: Budget, // its limits and what its worlds use
 ) {
-    val bans = LinkedHashSet<String>()
+    val bans: MutableSet<String> = ConcurrentHashMap.newKeySet() // changed under hub.mu, also read by the worlds' threads
     val invites = LinkedHashMap<String, Invite>() // by id
-    val events = ArrayDeque<ByteArray>() // the newest AUDIT_KEEP, in memory; every one is also in the server log
+    // The newest AUDIT_KEEP of each, in memory; every one is also in the server log. Refusals are kept apart,
+    // because anybody can cause them: they must not push out who redeemed which code.
+    private val done = ArrayDeque<Pair<Long, ByteArray>>()
+    private val refused = ArrayDeque<Pair<Long, ByteArray>>()
+    private var count = 0L
+
+    fun note(event: ByteArray, refusal: Boolean) = synchronized(done) {
+        val q = if (refusal) refused else done
+        q.addLast(count++ to event)
+        while (q.size > AUDIT_KEEP) q.removeFirst()
+    }
+
+    /** Both kinds, oldest first. */
+    fun events(): List<ByteArray> = synchronized(done) { (done + refused).sortedBy { it.first }.map { it.second } }
 
     /** The role an open rule gives this topic, or "". */
     fun openRole(topic: String) = open.firstOrNull { patternMatches(it.topic, topic) }?.role ?: ""
@@ -77,7 +91,7 @@ class Space(
     fun originOK(o: String) = origins.isEmpty() || o == "" || origins.any { it.equals(o, ignoreCase = true) }
 }
 
-/** Events kept per space for GET /admin/spaces/ID/events. */
+/** Events of each kind, refusals and others, kept per space for GET /admin/spaces/ID/events. */
 const val AUDIT_KEEP = 1000
 
 /**
@@ -87,11 +101,7 @@ const val AUDIT_KEEP = 1000
 fun audit(sp: Space, kind: String, vararg fields: Pair<String, String>) {
     val x = Obj().s("at", formatTime(Instant.now())).s("kind", kind)
     for ((k, v) in fields) if (v != "") x.s(k, v)
-    val b = x.bytes()
-    synchronized(sp.events) {
-        sp.events.addLast(b)
-        while (sp.events.size > AUDIT_KEEP) sp.events.removeFirst()
-    }
+    sp.note(x.bytes(), kind.endsWith("_refused"))
     logf("audit %s %s %s", sp.id, kind, fields.filter { it.second != "" }.joinToString(" ") { "${it.first}=${goQuote(it.second)}" })
 }
 
@@ -170,15 +180,31 @@ class Admit(val budget: Budget, val dir: String, val role: String)
 
 fun Hub.spaceOf(topic: String): Space? = spaces.values.firstOrNull { topic.startsWith(it.prefix) }
 
+/** What checkSignature found: the claims, or why there are none. Only good for this space with these keys. */
+class Proof(val sp: Space, val keys: List<String>, val ticket: Ticket?, val bad: BadTicket?)
+
+private fun Hub.prove(sp: Space, keys: List<String>, ticket: String): Proof = try {
+    Proof(sp, keys, readTicket(ticket, keys.mapNotNull(::unb64url) + serverKey.public), null)
+} catch (e: BadTicket) {
+    Proof(sp, keys, null, e)
+}
+
+/** Reads a ticket for a topic. Takes hub.mu only to look up the space: anyone can send a ticket that is slow to refuse. */
+fun Hub.checkSignature(topic: String, ticket: String): Proof? {
+    val (sp, keys) = mu.withLock { spaceOf(topic)?.let { it to it.keys } } ?: return null
+    return prove(sp, keys, ticket)
+}
+
 /** Decides whether a hello may enter a topic of a space. Needs hub.mu. */
-fun Hub.admit(sp: Space, topic: String, ticket: String, player: String, origin: String, host: String): Admit {
+fun Hub.admit(sp: Space, topic: String, ticket: String, proof: Proof?, player: String, origin: String, host: String): Admit {
     if (!sp.originOK(origin)) throw BadTicket("origin", "this space does not allow pages from $origin")
     if (player in sp.bans) throw BadTicket("banned", "you were removed from this space")
     val role = if (ticket == "") {
         sp.openRole(topic).ifEmpty { throw BadTicket("no_ticket", "this world needs a ticket: enter an access code or sign in") }
     } else {
-        val keys = sp.keys.mapNotNull(::unb64url) + serverKey.public
-        val t = readTicket(ticket, keys)
+        // The space or its keys may have changed since the signature was checked; that is rare, so check again here.
+        val p = proof?.takeIf { it.sp === sp && it.keys === sp.keys } ?: prove(sp, sp.keys, ticket)
+        val t = p.ticket ?: throw p.bad!!
         if (t.sp != sp.id) throw BadTicket("bad_ticket", "the ticket is for another space")
         if (!t.aud.equals(host, ignoreCase = true)) throw BadTicket("bad_ticket", "the ticket is for ${goQuote(t.aud)}, not this server ${goQuote(host)}")
         if (t.exp + 60 < Instant.now().epochSecond) throw BadTicket("ticket_expired", "the ticket has expired, get a new one")
@@ -199,10 +225,57 @@ private fun Space.stored(): ByteArray = Obj().s("id", id).s("note", note).s("pre
     .list("open", open.map { it.json() }).raw("origins", strings(origins)).raw("bans", strings(bans))
     .list("invites", invites.values.map { it.stored() }).bytes()
 
+/** Writes spaces.json. Copies are made under hub.mu but may be written outside it; an older one never replaces a newer one. */
+class SpacesStore(private val path: Path) {
+    class Copy(val n: Long, val bytes: ByteArray)
+
+    private val writing = ReentrantLock()
+    private var made = 0L // guarded by hub.mu
+    private var written = 0L // guarded by writing
+
+    /** Needs hub.mu. */
+    fun copy(bytes: ByteArray) = Copy(++made, bytes)
+
+    /** Returns when this copy or a newer one, which holds the same changes, is on disk. */
+    fun write(c: Copy) = writing.withLock {
+        if (c.n > written) {
+            writeFile(path, c.bytes)
+            written = c.n
+        }
+    }
+}
+
 /** Needs hub.mu. */
+private fun Hub.copySpaces() = spacesStore.copy(Obj.array(spaces.values.sortedBy { it.created }.map { it.stored() }))
+
+/** For the operator's changes, which are rare. Needs hub.mu. */
 fun Hub.saveSpaces() {
-    if (cfg.data == "") return
-    writeFile(spacesFile(), Obj.array(spaces.values.sortedBy { it.created }.map { it.stored() }))
+    if (cfg.data != "") spacesStore.write(copySpaces())
+}
+
+/** Saves within --save, for counts that may be a little old after a crash. Needs hub.mu. */
+private fun Hub.saveSpacesSoon() {
+    if (cfg.data == "" || spacesDue) return
+    spacesDue = true
+    Thread.ofVirtual().start {
+        Thread.sleep(cfg.save / Config.MS)
+        flushSpaces()
+    }
+}
+
+/** Writes what saveSpacesSoon has not written yet. */
+fun Hub.flushSpaces() {
+    val c = mu.withLock {
+        if (!spacesDue) return
+        spacesDue = false
+        copySpaces()
+    }
+    try {
+        spacesStore.write(c)
+    } catch (e: Exception) {
+        logf("spaces: SAVE FAILED: %s", describe(e))
+        mu.withLock { saveSpacesSoon() }
+    }
 }
 
 private fun strList(raw: ByteArray?, field: String): List<String> {
@@ -307,6 +380,43 @@ private fun tooOften(from: String): Boolean {
     return over
 }
 
+/** What redeem decided. copy has to be on disk before the ticket is given out. */
+private class Redemption(val sp: Space?, val inv: Invite?, val refusal: Pair<String, String>?, val known: Boolean = false, val copy: SpacesStore.Copy? = null)
+
+/** Checks an access code for a player and counts its use. */
+private fun Hub.redeem(secret: String, topic: String, sub: String, origin: String, now: Instant): Redemption = mu.withLock {
+    val hash = topicHash(secret).toByteArray()
+    var inv: Invite? = null
+    val sp = spaces.values.firstOrNull { s ->
+        inv = s.invites.values.firstOrNull { MessageDigest.isEqual(it.hash.toByteArray(), hash) }
+        inv != null
+    }
+    val i = inv
+    if (sp == null || i == null || secret == "") return Redemption(null, null, "bad_invite" to "this access code is wrong or was removed")
+    val known = sub in i.players
+    val refusal = when {
+        !sp.originOK(origin) -> "origin" to "this space does not allow pages from this site"
+        i.expires != null && now.isAfter(i.expires) -> "invite_expired" to "this access code has expired"
+        !patternMatches(i.topic, topic) -> "wrong_topic" to "this access code does not open this world"
+        sub in sp.bans -> "banned" to "you were removed from this space"
+        !known && i.uses > 0 && i.used >= i.uses -> "invite_used_up" to "this access code has been used up"
+        else -> null
+    }
+    if (refusal != null || known) return Redemption(sp, i, refusal, known)
+    i.used++
+    if (i.uses == 0L) { // only a statistic
+        saveSpacesSoon()
+        return Redemption(sp, i, null)
+    }
+    i.players.add(sub)
+    Redemption(sp, i, null, copy = if (cfg.data == "") null else copySpaces())
+}
+
+/** An open server has no access codes. It says so, instead of a plain 404 that looks like a server out of reach. */
+fun noTicketRoutes(router: Router) {
+    router.handle("POST /tickets") { r -> fail(r, 404, "open_server", "this server is open: it has no access codes, join without one", *cors) }
+}
+
 fun Hub.ticketRoutes(router: Router) {
     router.handle("OPTIONS /tickets") { r ->
         r.respond(204, listOf("Access-Control-Allow-Origin" to "*", "Access-Control-Allow-Methods" to "POST",
@@ -330,7 +440,7 @@ fun Hub.ticketRoutes(router: Router) {
             return@handle fail(r, 400, "bad_request", e.message!!, *cors)
         }
         if (!topicRe.matches(topic)) return@handle fail(r, 400, "bad_topic", "topic must be 1-128 characters from A-Z a-z 0-9 . _ / -", *cors)
-        val host = cfg.host.ifEmpty { r.host }
+        val host = cfg.host.ifEmpty { r.host }.lowercase() // as browsers write it, and so as the client signs it
         val now = Instant.now()
         // The ticket is made out to a player, so the caller has to prove it is that player: with a signature by the key,
         // as in hello, or with the guest secret itself. Otherwise anyone could spend an invite in someone else's name.
@@ -338,7 +448,10 @@ fun Hub.ticketRoutes(router: Router) {
             pub != "" -> {
                 val raw = unb64url(pub)?.takeIf { it.size == 32 }
                     ?: return@handle fail(r, 400, "bad_request", "pub must be a raw Ed25519 public key in base64url", *cors)
-                if (kotlin.math.abs(now.epochSecond - ts) > 120) return@handle fail(r, 400, "auth", "ts must be the current time in seconds; check the clock", *cors)
+                if (kotlin.math.abs(now.epochSecond - ts) > 120) {
+                    // Many computers have a wrong clock: tell ours, so that the client can sign again with it.
+                    return@handle reply(r, 400, Obj().s("error", "ts must be the current time in seconds, see now").s("code", "clock").n("now", now.epochSecond).bytes(), *cors)
+                }
                 val text = "skwer-ticket-v1\n$host\n$topic\n$ts\n" + topicHash(secret)
                 val s = unb64url(sig)
                 if (s == null || !ed25519Verify(raw, text.toByteArray(), s)) return@handle fail(r, 403, "auth", "bad signature", *cors)
@@ -347,46 +460,29 @@ fun Hub.ticketRoutes(router: Router) {
             guest.toByteArray().size in 16..128 -> guestOf(guest)
             else -> return@handle fail(r, 400, "bad_request", "needs pub, sig and ts, or guest with 16 to 128 characters", *cors)
         }
-        val ticket = mu.withLock {
-            val hash = topicHash(secret)
-            var sp: Space? = null
-            var inv: Invite? = null
-            for (s in spaces.values) {
-                inv = s.invites.values.firstOrNull { MessageDigest.isEqual(it.hash.toByteArray(), hash.toByteArray()) }
-                if (inv != null) { sp = s; break }
-            }
-            if (sp == null || inv == null || secret == "") {
-                logf("audit - redeem_refused code=\"bad_invite\" from=%s", goQuote(from))
-                return@handle fail(r, 404, "bad_invite", "this access code is wrong or was removed", *cors)
-            }
-            fun no(code: String, msg: String) {
-                audit(sp, "redeem_refused", "code" to code, "invite" to inv.id, "topic" to topic, "player" to sub, "from" to from)
-                fail(r, 403, code, msg, *cors)
-            }
-            if (!sp.originOK(r.header("Origin") ?: "")) return@handle no("origin", "this space does not allow pages from this site")
-            if (inv.expires != null && now.isAfter(inv.expires)) return@handle no("invite_expired", "this access code has expired")
-            if (!patternMatches(inv.topic, topic)) return@handle no("wrong_topic", "this access code does not open this world")
-            if (sub in sp.bans) return@handle no("banned", "you were removed from this space")
-            val known = sub in inv.players
-            if (!known && inv.uses > 0 && inv.used >= inv.uses) return@handle no("invite_used_up", "this access code has been used up")
-            if (!known) {
-                inv.used++
-                if (inv.uses > 0) inv.players.add(sub)
-                try {
-                    saveSpaces()
-                } catch (e: Exception) {
-                    inv.used--
-                    inv.players.remove(sub)
-                    return@handle fail(r, 500, "storage", "cannot save the use of the access code: " + describe(e), *cors)
-                }
-            }
-            audit(sp, "redeem", "invite" to inv.id, "topic" to topic, "player" to sub, "from" to from, "again" to if (known) "yes" else "")
-            val exp = now.epochSecond + cfg.ticketTtl / Config.SEC
-            val claims = Obj().s("sp", sp.id).s("top", topic).s("role", inv.role).s("sub", sub)
-            claims.s("aud", host).n("iat", now.epochSecond).n("exp", exp).s("jti", randHex(8))
-            Triple(signJwt(serverKey.private, claims.bytes()), exp, inv.role)
+        // Disk, signature and answer come after the lock, so that a crowd with one code does not hold up other worlds.
+        val done = redeem(secret, topic, sub, r.header("Origin") ?: "", now)
+        val sp = done.sp
+        val inv = done.inv
+        if (sp == null || inv == null) {
+            logf("audit - redeem_refused code=\"bad_invite\" from=%s", goQuote(from))
+            return@handle fail(r, 404, "bad_invite", "this access code is wrong or was removed", *cors)
         }
-        reply(r, 200, Obj().s("ticket", ticket.first).n("exp", ticket.second).s("role", ticket.third).s("topic", topic).bytes(), *cors)
+        done.refusal?.let { (code, msg) ->
+            audit(sp, "redeem_refused", "code" to code, "invite" to inv.id, "topic" to topic, "player" to sub, "from" to from)
+            return@handle fail(r, 403, code, msg, *cors)
+        }
+        try {
+            done.copy?.let { spacesStore.write(it) }
+        } catch (e: Exception) {
+            mu.withLock { if (inv.players.remove(sub)) inv.used-- }
+            return@handle fail(r, 500, "storage", "cannot save the use of the access code: " + describe(e), *cors)
+        }
+        audit(sp, "redeem", "invite" to inv.id, "topic" to topic, "player" to sub, "from" to from, "again" to if (done.known) "yes" else "")
+        val exp = now.epochSecond + cfg.ticketTtl / Config.SEC
+        val claims = Obj().s("sp", sp.id).s("top", topic).s("role", inv.role).s("sub", sub)
+        claims.s("aud", host).n("iat", now.epochSecond).n("exp", exp).s("jti", randHex(8))
+        reply(r, 200, Obj().s("ticket", signJwt(serverKey.private, claims.bytes())).n("exp", exp).s("role", inv.role).s("topic", topic).bytes(), *cors)
     }
 }
 
@@ -421,6 +517,7 @@ private fun checkRules(rules: List<OpenRule>, sp: Space) {
     }
 }
 
+/** Needs hub.mu. */
 fun Hub.spaceInfo(sp: Space): ByteArray {
     val c = sp.budget
     val n = c.worlds.size + topics.values.count { it.budget === c }
@@ -612,8 +709,7 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
 
     router.handle("GET /admin/spaces/{id}/events", admin { r ->
         withSpace(r) { sp ->
-            val list = synchronized(sp.events) { sp.events.toList() }
-            reply(r, 200, Obj().list("events", list).bytes())
+            reply(r, 200, Obj().list("events", sp.events()).bytes())
         }
     })
     router.handle("POST /admin/spaces/{id}/bans", admin { r ->
@@ -638,7 +734,8 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
             }
             audit(sp, "ban", "player" to player)
             kick(sp, player, discard = false)
-            reply(r, if (added) 201 else 200, spaceInfo(sp))
+            val info = mu.withLock { spaceInfo(sp) }
+            reply(r, if (added) 201 else 200, info)
         }
     })
     router.handle("DELETE /admin/spaces/{id}/bans/{player}", admin { r ->

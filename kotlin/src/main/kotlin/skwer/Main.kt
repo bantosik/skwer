@@ -122,7 +122,7 @@ private fun joined(t: Topic, cl: Client, player: String, role: String, hello: In
     val joined = java.util.concurrent.CompletableFuture<Pair<Session?, String>>()
     t.inbox.put { joined.complete(t.attach(cl, player, hello.resume, hello.since, role)) }
     val (s, e) = joined.get()
-    if (s == null) return refuse(e, "cannot join this topic now")
+    if (s == null) return refuse(e, if (e == "banned") "you were removed from this space" else "cannot join this topic now")
     var clean = false
     try {
         while (true) {
@@ -174,7 +174,7 @@ fun Hub.router(): Router {
     if (cfg.closed) {
         adminRoutes(mux)
         ticketRoutes(mux)
-    }
+    } else noTicketRoutes(mux)
     return mux
 }
 

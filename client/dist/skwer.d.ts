@@ -38,6 +38,7 @@ export interface JoinOptions {
      * How to get into a topic of a space on a closed server. Leave it out for open topics.
      * `invite`: an access code the player typed; it is swapped for a ticket at the server, never put in an address.
      * `ticket`: a function that asks your own backend for a ticket, called again when the last one runs out.
+     *   Return "" when the player may not enter: `ready` then rejects. Throw when the backend is out of reach: it is asked again.
      */
     access?: {
         invite: string;

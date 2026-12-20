@@ -45,6 +45,7 @@ export interface JoinOptions {
    * How to get into a topic of a space on a closed server. Leave it out for open topics.
    * `invite`: an access code the player typed; it is swapped for a ticket at the server, never put in an address.
    * `ticket`: a function that asks your own backend for a ticket, called again when the last one runs out.
+   *   Return "" when the player may not enter: `ready` then rejects. Throw when the backend is out of reach: it is asked again.
    */
   access?: { invite: string } | { ticket: (req: TicketRequest) => string | Promise<string> };
 }
@@ -292,7 +293,12 @@ class WorldImpl implements World {
   private seq = 0;
   private resume = "";
   private ticket = "";
+  /** The ticket in the last hello was not new, so a refusal may only mean that the space's keys have changed. */
+  private ticketReused = false;
   private ticketAgain = false;
+  /** Server time minus ours in seconds, once the server said that our clock is wrong. */
+  private skew = 0;
+  private lastTrouble = "";
   private tickMs = 66;
   private offset = 0;
   private bestRtt = Infinity;
@@ -586,6 +592,8 @@ class WorldImpl implements World {
       } catch (e) {
         if (ws !== this.ws) return;
         if (e instanceof Refused) return this.refused(e.message);
+        const trouble = e instanceof Error ? e.message : String(e);
+        if (trouble !== this.lastTrouble) console.warn(`skwer: got no ticket, trying again: ${(this.lastTrouble = trouble)}`);
         ws.close(); // the server or the backend cannot be reached now: try again later
         return this.lost(ws);
       }
@@ -595,23 +603,31 @@ class WorldImpl implements World {
 
   /** A ticket that is valid for at least another 30 seconds, from the cache, an invite or the game's backend. */
   private async getTicket(hello: { pub?: string; guest?: string }): Promise<string> {
-    if (this.ticket && ticketLife(this.ticket) > 30) return this.ticket;
+    this.ticketReused = !!this.ticket && ticketLife(this.ticket) > 30;
+    if (this.ticketReused) return this.ticket;
     const a = this.opts.access!;
     let t: string;
     if ("invite" in a) {
       const url = this.url.replace(/^ws/, "http").replace(/\/ws$/, "/tickets");
       // text/plain needs no CORS preflight; the server reads JSON either way
-      let who: object = { guest: hello.guest };
-      if (hello.pub) { // prove the key, so that nobody can spend an invite in someone else's name
-        const ts = Math.floor(Date.now() / 1000), code = a.invite.trim().toLowerCase();
-        const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code))), (b) => b.toString(16).padStart(2, "0")).join("");
-        who = { ...(await sign(`skwer-ticket-v1\n${this.host}\n${this.topic}\n${ts}\n${hash}`)), ts };
+      const ask = async () => {
+        let who: object = { guest: hello.guest };
+        if (hello.pub) { // prove the key, so that nobody can spend an invite in someone else's name
+          const ts = Math.floor(Date.now() / 1000 + this.skew), code = a.invite.trim().toLowerCase();
+          const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code))), (b) => b.toString(16).padStart(2, "0")).join("");
+          who = { ...(await sign(`skwer-ticket-v1\n${this.host}\n${this.topic}\n${ts}\n${hash}`)), ts };
+        }
+        const r = await fetch(url, { method: "POST", headers: { "content-type": "text/plain" },
+          body: JSON.stringify({ invite: a.invite, topic: this.topic, ...who }) });
+        return { r, b: await r.json().catch(() => ({})) };
+      };
+      let { r, b } = await ask();
+      if (b.code === "clock" && typeof b.now === "number") { // our clock is wrong: sign again with the server's
+        this.skew = b.now - Date.now() / 1000;
+        ({ r, b } = await ask());
       }
-      const r = await fetch(url, { method: "POST", headers: { "content-type": "text/plain" },
-        body: JSON.stringify({ invite: a.invite, topic: this.topic, ...who }) });
-      const b = await r.json().catch(() => ({}));
-      if (r.status === 429 || r.status >= 500 || !r.ok && !b.code) throw new Error("try again");
-      if (!r.ok) throw new Refused(`${b.code}: ${b.error}`);
+      if (r.status === 408 || r.status === 429 || r.status >= 500) throw new Error(b.error ?? `${url} answered ${r.status}`);
+      if (!r.ok) throw new Refused(b.code ? `${b.code}: ${b.error}` : `no_ticket: ${url} answered ${r.status}`);
       t = b.ticket;
     } else {
       const player = hello.pub
@@ -677,7 +693,8 @@ class WorldImpl implements World {
         return;
       case "err":
         if (["server_full", "topic_full", "address_full", "shutting_down", "storage"].includes(m.code) && this.id) return; // keep retrying
-        if (m.code === "ticket_expired" && this.opts.access && !this.ticketAgain) { // clocks differ: get a fresh one once
+        // Clocks differ, or the key that signed our old ticket was replaced: get a fresh one once.
+        if ((m.code === "ticket_expired" || m.code === "bad_ticket" && this.ticketReused) && this.opts.access && !this.ticketAgain) {
           this.ticket = "";
           this.ticketAgain = true;
           return;
