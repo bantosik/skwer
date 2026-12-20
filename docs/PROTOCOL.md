@@ -26,10 +26,14 @@ of the space or by the server. Claims: `sp` space id, `top` the topic or a start
 ticket that expires during play ends nothing. Get one from the game's backend, or with `POST /tickets` and an access code:
 
 ```text
-C  POST /tickets  {"invite":"k3v9...","topic":"town/home","pub":"..."}     (or "guest":"..." instead of "pub")
+C  POST /tickets  {"invite":"k3v9...","topic":"town/home","pub":"...","ts":1797400000,"sig":"..."}   (or "guest":"..." instead)
 S  200 {"ticket":"eyJ...","exp":1797400900,"role":"play","topic":"town/home"}
-S  4xx {"error":"...","code":"bad_invite"}   codes: bad_invite, invite_expired, invite_used_up, wrong_topic, banned, origin, rate, bad_topic, bad_request
+S  4xx {"error":"...","code":"bad_invite"}   codes: bad_invite, invite_expired, invite_used_up, wrong_topic, banned, origin, auth, rate, bad_topic, bad_request
 ```
+
+The ticket is made out to the player, so the request proves it is that player. With a key: `ts` is the time in seconds
+(within 2 minutes of the server's) and `sig` signs `skwer-ticket-v1`, the host, the topic, `ts` and the lower-case hex
+SHA-256 of the access code as typed (trimmed, lower case), joined with `\n`. A guest sends its `guest` secret, as in `hello`.
 
 `welcome` then has `role`. A `watch` client may read and ping; every change gets the reason `role` and its events are dropped.
 

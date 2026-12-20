@@ -103,7 +103,8 @@ space's prefix follows the space's rules only; every other topic still needs a c
 ```sh
 A="Authorization: Bearer $SKWER_ADMIN_TOKEN"
 curl -H "$A" -d '{"prefix":"town/","note":"Town","open":[{"topic":"town/lobby/*","role":"watch"}]}' http://localhost:8080/admin/spaces
-curl -H "$A" -d '{"topic":"town/*","uses":5,"expires":"2027-01-31T00:00:00Z"}' http://localhost:8080/admin/spaces/ID/invites
+curl -H "$A" -d '{"topic":"town/bartek-*","uses":5,"expires":"2027-01-31T00:00:00Z"}' http://localhost:8080/admin/spaces/ID/invites
+curl -H "$A" http://localhost:8080/admin/spaces/ID/events
 ```
 
 There are three ways in, and a space can use any of them:
@@ -120,13 +121,18 @@ There are three ways in, and a space can use any of them:
 | `GET /admin/spaces` | `{"spaces":[...]}` with its settings, `bans`, the number of `invites`, and `peers`, `bytes`, `worlds` used now. |
 | `PATCH /admin/spaces/ID` | Changes `note`, `maxPeers`, `maxBytes`, `keys`, `open` or `origins`. Removing a key rotates it: its tickets stop working at the next join. |
 | `DELETE /admin/spaces/ID` | Sends everyone away and **deletes all worlds of the space for good**. |
-| `POST /admin/spaces/ID/invites` | Makes an access code. Optional: `topic` (one topic, or a start ending in `*`; default the whole prefix), `role` (`play` or `watch`), `uses` (players, 0 for no limit), `expires` (RFC 3339), `note`. **The code is shown only here.** |
+| `POST /admin/spaces/ID/invites` | Makes an access code. `topic` is required: one topic, or a start ending in `*` (`town/*` for the whole space, said out loud). Optional: `role` (`play` or `watch`), `uses` (players, 0 for no limit), `expires` (RFC 3339), `note`. **The code is shown only here.** |
 | `GET /admin/spaces/ID/invites`, `DELETE /admin/spaces/ID/invites/IID` | Lists or removes access codes. Removing one keeps the worlds; tickets already made from it last until they expire. |
+| `GET /admin/spaces/ID/events` | The last 1000 events of the space: `redeem` and `redeem_refused` (with `invite`, `player`, `from` address and the refusal `code`), `join_refused` (a ticket that did not fit), `invite_made`, `invite_removed`, `ban`, `unban`. Never a code, ticket or key. They are in memory only; each is also a line starting with `audit` in the server log. |
 | `POST /admin/spaces/ID/bans` `{"player":"p_..."}`, `DELETE /admin/spaces/ID/bans/PLAYER` | Sends a player away from every world of the space and refuses them until the ban is removed. |
 
-A ticket made from an access code is bound to the player who redeemed it and lasts `--ticket-ttl`. It is checked when a
+A ticket made from an access code is bound to the player who redeemed it, who proves it with a signature by their key,
+and lasts `--ticket-ttl`. It is checked when a
 client joins, not while it plays; the client gets a new one by itself when it reconnects. An access code with `uses` counts
 players, so the same player coming back does not use it up. `POST /tickets` takes 30 tries per address and minute.
+Player ids are made by the players' own browsers, so a new browser is a new player: a ban on the access-code path slows
+someone down, removing the code stops them. Where it must hold, let your backend sign tickets behind its own login.
+Watch the events for a code redeemed by many players from many addresses: it has probably leaked.
 
 Spaces and their access codes (only hashes) are in `spaces.json` in `--data`, their worlds in `codes/ID/`, and the key this
 server signs tickets with in `ticket-key`. Back them up with the rest.

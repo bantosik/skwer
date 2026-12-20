@@ -457,16 +457,16 @@ test("spaces: a topic needs a ticket, an access code gives one, and the code sta
 
 test("spaces: invites run out, expire and can be removed; open topics need nothing", async () => {
   const s = await spaceServer(), sp = await s.api("POST", "", { prefix: "coins/", open: [{ topic: "coins/lobby/*", role: "watch" }] });
-  const once = await s.api("POST", `/${sp.id}/invites`, { uses: 1 });
+  const once = await s.api("POST", `/${sp.id}/invites`, { topic: "coins/*", uses: 1 });
   const a = await enter("coins/x", s.host, { access: { invite: once.code } });
   (await enter("coins/y", s.host, { access: { invite: once.code } })).leave(); // the same player again does not use it up
   await assert.rejects(enter("coins/x", s.host, { access: { invite: once.code }, identity: "guest" }), /invite_used_up/);
-  const old = await s.api("POST", `/${sp.id}/invites`, { expires: "2020-01-01T00:00:00Z" });
+  const old = await s.api("POST", `/${sp.id}/invites`, { topic: "coins/x", expires: "2020-01-01T00:00:00Z" });
   await assert.rejects(enter("coins/x", s.host, { access: { invite: old.code } }), /invite_expired/);
-  const gone = await s.api("POST", `/${sp.id}/invites`);
+  const gone = await s.api("POST", `/${sp.id}/invites`, { topic: "coins/x" });
   assert.equal((await s.api("DELETE", `/${sp.id}/invites/${gone.id}`)).status, 204);
   await assert.rejects(enter("coins/x", s.host, { access: { invite: gone.code } }), /bad_invite/);
-  for (const bad of [{ topic: "town/x" }, { role: "admin" }, { uses: -1 }, { expires: "tomorrow" }, { topic: "coins/*/x" }])
+  for (const bad of [{}, { topic: "town/x" }, { topic: "coins/*", role: "admin" }, { topic: "coins/*", uses: -1 }, { topic: "coins/*", expires: "tomorrow" }, { topic: "coins/*/x" }])
     assert.equal((await s.api("POST", `/${sp.id}/invites`, bad)).status, 400, JSON.stringify(bad));
   const watcher = await enter("coins/lobby/main", s.host);
   assert.equal(watcher.role, "watch");
@@ -503,6 +503,40 @@ test("spaces: a game backend signs its own tickets, bound to one player and one 
   a.leave(); g.leave(); await s.stop();
 });
 
+test("spaces: redeeming proves the player's key, and the space keeps an audit log without secrets", async () => {
+  const { generateKeyPairSync, sign, createHash } = await import("node:crypto");
+  const s = await spaceServer(), sp = await s.api("POST", "", { prefix: "town/" });
+  const inv = await s.api("POST", `/${sp.id}/invites`, { topic: "town/*", uses: 2 });
+  const me = generateKeyPairSync("ed25519"), other = generateKeyPairSync("ed25519");
+  const raw = (k) => k.publicKey.export({ format: "der", type: "spki" }).subarray(12).toString("base64url");
+  const signed = (signer, pub, ts = Math.floor(Date.now() / 1000), topic = "town/home") => {
+    const text = `skwer-ticket-v1\n${s.host}\n${topic}\n${ts}\n${createHash("sha256").update(inv.code).digest("hex")}`;
+    return { invite: inv.code, topic, pub: raw(pub), ts, sig: sign(null, Buffer.from(text), signer.privateKey).toString("base64url") };
+  };
+  assert.equal((await s.redeem({ invite: inv.code, topic: "town/home", pub: raw(other) })).status, 400, "no signature");
+  const forged = await s.redeem(signed(me, other)); // my signature, someone else's key
+  assert.deepEqual([forged.status, forged.code], [403, "auth"]);
+  assert.equal((await s.redeem(signed(me, me, Math.floor(Date.now() / 1000) - 600))).status, 400, "an old signature");
+  assert.equal((await s.redeem({ invite: inv.code, topic: "town/home" })).status, 400, "no player at all");
+  const ok = await s.redeem(signed(me, me));
+  assert.equal(ok.status, 200);
+  assert.equal(JSON.parse(Buffer.from(ok.ticket.split(".")[1], "base64url")).sub.slice(0, 2), "p_");
+  const { invites: [i] } = await s.api("GET", `/${sp.id}/invites`);
+  assert.equal(i.used, 1, "the forged and broken tries used nothing");
+  await assert.rejects(enter("town/home", s.host, { identity: "guest", access: { ticket: () => ok.ticket } }), /another player/);
+  await s.redeem({ ...signed(me, me, undefined, "coins/x") }); // outside the space: no event, wrong invite for it
+  const a = await enter("town/home", s.host, { access: { invite: inv.code } });
+  await s.api("POST", `/${sp.id}/bans`, { player: a.player });
+  const { events } = await s.api("GET", `/${sp.id}/events`);
+  const kinds = events.map((e) => e.kind);
+  for (const k of ["invite_made", "redeem", "join_refused", "ban"]) assert.ok(kinds.includes(k), k + " in " + kinds);
+  assert.ok(events.every((e) => e.at), "every event has a time");
+  assert.equal(events.find((e) => e.kind === "join_refused").code, "bad_ticket");
+  const text = JSON.stringify(events) + s.log;
+  assert.ok(!text.includes(inv.code) && !text.includes(ok.ticket), "no code or ticket in the log");
+  a.leave(); await s.stop();
+});
+
 test("spaces: a banned player is sent away and cannot come back", async () => {
   const s = await spaceServer(), sp = await s.api("POST", "", { prefix: "town/", open: [{ topic: "town/*", role: "play" }] });
   const a = await enter("town/square", s.host), b = await enter("town/square", s.host, { identity: "guest" });
@@ -520,8 +554,8 @@ test("spaces: a banned player is sent away and cannot come back", async () => {
 
 test("spaces: spaces, invites and the ticket key survive a restart; deleting a space deletes its worlds", async () => {
   const data = tmp(); let s = await spaceServer([], { data });
-  const sp = await s.api("POST", "", { prefix: "town/", maxPeers: 3 }), inv = await s.api("POST", `/${sp.id}/invites`, { uses: 5 });
-  const r = await s.redeem({ invite: inv.code, topic: "town/home" });
+  const sp = await s.api("POST", "", { prefix: "town/", maxPeers: 3 }), inv = await s.api("POST", `/${sp.id}/invites`, { topic: "town/*", uses: 5 });
+  const r = await s.redeem({ invite: inv.code, topic: "town/home", guest: "x".repeat(20) });
   assert.equal(r.status, 200); assert.equal(r.role, "play");
   const a = await enter("town/home", s.host, { access: { invite: inv.code } }); await a.update("house", () => ({ doors: 2 })); a.leave();
   await sleep(300); assert.equal(await s.stop(), 0);
@@ -532,7 +566,7 @@ test("spaces: spaces, invites and the ticket key survive a restart; deleting a s
   const ws = new WebSocket(`ws://${s.host}/ws`); // the ticket from before the restart still opens the world
   const got = await new Promise((done) => {
     ws.onmessage = (m) => { const msg = JSON.parse(m.data);
-      if (msg.t === "challenge") ws.send(JSON.stringify({ t: "hello", v: 1, topic: "town/home", host: s.host, guest: "x".repeat(20), ticket: r.ticket }));
+      if (msg.t === "challenge") ws.send(JSON.stringify({ t: "hello", v: 1, topic: "town/home", host: s.host, guest: "x".repeat(20), ticket: r.ticket })); // the guest it was made out to
       else done(msg); };
   });
   ws.close();

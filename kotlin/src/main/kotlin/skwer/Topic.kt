@@ -582,7 +582,7 @@ class Hub(val cfg: Config) {
     private fun refusal(code: String, msg: String) = Got(null, code, msg)
 
     /** Returns the running topic and holds a reference until release. */
-    fun get(name: String, ticket: String = "", player: String = "", origin: String = "", host: String = ""): Got {
+    fun get(name: String, ticket: String = "", player: String = "", origin: String = "", host: String = "", from: String = ""): Got {
         val hash = topicHash(name)
         mu.withLock {
             if (closed) return refusal("shutting_down", "the server is stopping")
@@ -595,6 +595,7 @@ class Hub(val cfg: Config) {
                     val a = try {
                         admit(sp, name, ticket, player, origin, host)
                     } catch (e: BadTicket) {
+                        if (e.code != "no_ticket") audit(sp, "join_refused", "code" to e.code, "topic" to name, "player" to player, "from" to from)
                         return refusal(e.code, e.message!!)
                     }
                     c = a.budget

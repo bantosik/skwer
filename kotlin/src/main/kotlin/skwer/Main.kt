@@ -102,7 +102,8 @@ private fun Hub.session(r: Request, ws: WsConn) {
     val host = cfg.host.ifEmpty { r.host }
     val (player, why) = identify(hello, nonce, host)
     if (why != "") return refuse("auth", why)
-    val got = get(hello.topic, hello.ticket, player, r.header("Origin") ?: "", host)
+    val from = addressKey(clientAddress(r.peer, r.values("X-Forwarded-For"), cfg.proxyNets))
+    val got = get(hello.topic, hello.ticket, player, r.header("Origin") ?: "", host, from)
     val t = got.topic ?: return refuse(got.code, got.msg)
     try {
         val cl = Client(ws)

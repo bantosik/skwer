@@ -601,8 +601,14 @@ class WorldImpl implements World {
     if ("invite" in a) {
       const url = this.url.replace(/^ws/, "http").replace(/\/ws$/, "/tickets");
       // text/plain needs no CORS preflight; the server reads JSON either way
+      let who: object = { guest: hello.guest };
+      if (hello.pub) { // prove the key, so that nobody can spend an invite in someone else's name
+        const ts = Math.floor(Date.now() / 1000), code = a.invite.trim().toLowerCase();
+        const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code))), (b) => b.toString(16).padStart(2, "0")).join("");
+        who = { ...(await sign(`skwer-ticket-v1\n${this.host}\n${this.topic}\n${ts}\n${hash}`)), ts };
+      }
       const r = await fetch(url, { method: "POST", headers: { "content-type": "text/plain" },
-        body: JSON.stringify({ invite: a.invite, topic: this.topic, ...(hello.pub ? { pub: hello.pub } : { guest: hello.guest }) }) });
+        body: JSON.stringify({ invite: a.invite, topic: this.topic, ...who }) });
       const b = await r.json().catch(() => ({}));
       if (r.status === 429 || r.status >= 500 || !r.ok && !b.code) throw new Error("try again");
       if (!r.ok) throw new Refused(`${b.code}: ${b.error}`);
