@@ -8,7 +8,7 @@ import http from "node:http";
 import { startServer, root, run, tmp, until } from "./lib.mjs";
 import { chrome, page } from "./browser.mjs";
 
-const names = ["llms.txt", "API.md", "PROTOCOL.md", "CONFIG.md"];
+const names = ["llms.txt", "API.md", "PROTOCOL.md", "CONFIG.md", "CONCEPTS.md"];
 const docs = Object.fromEntries(names.map((n) => [n, readFileSync(`${root}docs/${n}`, "utf8")]));
 docs["README.md"] = readFileSync(root + "README.md", "utf8");
 const server = ["Main.kt", "Topic.kt"].map((f) => readFileSync(`${root}kotlin/src/main/kotlin/skwer/${f}`, "utf8")).join("\n");

@@ -95,7 +95,8 @@ closed stay on disk, but nobody can open them.
 
 ## Spaces and tickets
 
-A space lets a game use plain world names on a closed Skwer server and still decide who gets in.
+A space lets a game use plain world names on a closed Skwer server and still decide who gets in. How spaces relate to
+topics, worlds and players: [CONCEPTS.md](CONCEPTS.md).
 
 **Words used in this section**
 

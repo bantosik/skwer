@@ -19,6 +19,7 @@ only connects to the server. It does not run code from it.
 - [docs/API.md](docs/API.md): every call of the client
 - [docs/CONFIG.md](docs/CONFIG.md): server options, HTTPS, saved worlds, testing with a phone
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): wire format
+- [docs/CONCEPTS.md](docs/CONCEPTS.md): what spaces, topics, worlds, players and tickets are, and how they relate
 - [experiment/](experiment/README.md): can an agent integrate a game using only the specification?
 
 ## Development

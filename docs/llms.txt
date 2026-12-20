@@ -4,7 +4,7 @@
 > The server does not know your game: it stores small JSON entities, sends changes to everyone
 > and decides who owns what. Rendering, physics and rules stay in the page.
 
-This file is enough to integrate a game. Details: /docs/API.md (every call), /docs/PROTOCOL.md (wire format),
+This file is enough to integrate a game. Details: /docs/CONCEPTS.md (the ideas), /docs/API.md (every call), /docs/PROTOCOL.md (wire format),
 /docs/CONFIG.md (server options), /skwer.d.ts (types). Complete games: /examples/cursors.html,
 /examples/tictactoe.html, /examples/town/index.html, and /examples/coins/before.html next to /examples/coins/after.html,
 the same game before and after integration. Each of them first asks which world to join, see "Start screen".
