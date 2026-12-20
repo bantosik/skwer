@@ -16,6 +16,7 @@
   <button type="button" id="create">Create a new world</button>
   <label for="name" id="ask">or enter a world name or code</label>
   <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
+  <input id="access" type="password" placeholder="Access code" autocomplete="off" aria-label="Access code" hidden>
   <p id="problem" role="alert"></p>
 </form>
 <p id="game" hidden>Move the pointer. Open this page in a second window and enter the same world. <span id="share">World code: <b id="code"></b></span></p>
@@ -25,7 +26,9 @@
   // Ask first, then play. The world never goes in the page address: from there it reaches history, bookmarks and logs.
   const $ = (id) => document.getElementById(id);
   const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
-  if (closed) { $("create").hidden = true; $("ask").textContent = "Enter your world code"; } // a closed server makes no worlds for players
+  if (closed) { $("create").hidden = true; $("access").hidden = false; $("ask").textContent = "Enter the world name and your access code"; } // a closed server makes no worlds for players
+  // An access code is swapped for a short ticket at the server; it never becomes part of the world name.
+  const access = (code) => (code.trim() ? { access: { invite: code.trim() } } : {});
   const topicOf = (name) => {
     try { return gameTopic("cursors", name); }
     catch { $("problem").textContent = "Use letters or digits, not too many."; }
@@ -36,9 +39,9 @@
       if (!topic || busy) return;
       busy = true;
       $("problem").textContent = "Connecting…";
-      const t = join(`${location.host}/${topic}`);
+      const t = join(`${location.host}/${topic}`, access($("access").value));
       const ok = await t.ready.then(() => true, (e) => { // refused: say why and ask again
-        $("problem").textContent = e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
+        $("problem").textContent = /no_ticket/.test(e.message) ? "This needs an access code." : /invite|wrong_topic|banned/.test(e.message) ? "This access code does not open it." : e.message.includes("unknown_topic") ? "This world does not exist. Check the code."
           : "Cannot join this world now, it may be full. Try again later.";
         t.leave();
       });

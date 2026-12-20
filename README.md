@@ -19,6 +19,7 @@ only connects to the server. It does not run code from it.
 - [docs/API.md](docs/API.md): every call of the client
 - [docs/CONFIG.md](docs/CONFIG.md): server options, HTTPS, saved worlds, testing with a phone
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): wire format
+- [docs/CONCEPTS.md](docs/CONCEPTS.md): what spaces, topics, worlds, players and tickets are, and how they relate
 - [experiment/](experiment/README.md): can an agent integrate a game using only the specification?
 
 ## Development
@@ -69,9 +70,9 @@ updates weekly, see `.github/dependabot.yml`. The npm package has no dependencie
 ## Limits of this version
 
 - Clients are trusted about what they own. There is no item ledger yet, so nothing here is safe to trade or to rank.
-- `w.player` identifies a browser, but there are no roles or bans inside a world.
-- One process per server. For strangers run it with `--closed`, see [docs/CONFIG.md](docs/CONFIG.md#closed-server): then only codes
-  you made open a world. One address can hold `--ip-conns` connections, see
+- `w.player` identifies a browser, not a person: a ban on a closed server holds only as long as that browser keeps its key.
+- One process per server. For strangers run it with `--closed`, see [docs/CONFIG.md](docs/CONFIG.md#closed-server): then only
+  topics of spaces you made open, with a ticket or an access code. One address can hold `--ip-conns` connections, see
   [docs/CONFIG.md](docs/CONFIG.md#connections-per-address).
 
 ## Licence

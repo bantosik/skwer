@@ -4,7 +4,7 @@
 > The server does not know your game: it stores small JSON entities, sends changes to everyone
 > and decides who owns what. Rendering, physics and rules stay in the page.
 
-This file is enough to integrate a game. Details: /docs/API.md (every call), /docs/PROTOCOL.md (wire format),
+This file is enough to integrate a game. Details: /docs/CONCEPTS.md (the ideas), /docs/API.md (every call), /docs/PROTOCOL.md (wire format),
 /docs/CONFIG.md (server options), /skwer.d.ts (types). Complete games: /examples/cursors.html,
 /examples/tictactoe.html, /examples/town/index.html, and /examples/coins/before.html next to /examples/coins/after.html,
 the same game before and after integration. Each of them first asks which world to join, see "Start screen".
@@ -123,9 +123,9 @@ Each recipe runs as it is in a page with `skwer.js` next to it. In Node 22 save 
 
 ### Start screen: create or join a world
 
-Every game first shows a form, and only then the game. People type a world name or code, or create a new secret world;
-a closed server makes no worlds for players, so there they only enter the code they were given. The world stays in memory,
-never in the page address. To invite someone, show the code and let them type it. Complete page: /examples/coins/after.html.
+Every game first shows a form, and only then the game. People type a world name, or create a new secret world. The world
+stays in memory, never in the page address. To invite someone, show the name and let them type it. On a closed server the
+form also asks for an access code (next recipe). Complete page: /examples/coins/after.html.
 
 ```js browser
 // <form><button type="button">Create a new world</button> <input required> <button>Join</button> <output></output></form>
@@ -135,7 +135,7 @@ const input = document.querySelector("input"), problem = document.querySelector(
 const { closed } = await fetch("http://localhost:8080/health").then((r) => r.json()).catch(() => ({}));
 create.hidden = closed;
 
-const topicOf = (name) => { // a typed name or code, or undefined for a new secret world
+const topicOf = (name) => { // a typed name, or undefined for a new secret world
   try { return gameTopic("my-game", name); }
   catch { problem.textContent = "Use letters or digits, not too many."; }
 };
@@ -145,8 +145,8 @@ const w = await new Promise((done) => {
     if (!chosen) return;
     topic = chosen;
     const t = join(`localhost:8080/${topic}`);
-    if (await t.ready.then(() => false, () => true)) { // refused, for example a wrong code: say so and ask again
-      problem.textContent = closed ? "This world does not exist. Check the code." : "Cannot join now, try again later.";
+    if (await t.ready.then(() => false, () => true)) { // refused, for example full: say so and ask again
+      problem.textContent = "Cannot join now, try again later.";
       return t.leave();
     }
     done(t);
@@ -155,15 +155,88 @@ const w = await new Promise((done) => {
   form.onsubmit = (e) => { e.preventDefault(); enter(topicOf(input.value)); };
 });
 form.hidden = true;
-const code = topic.slice("my-game/".length); // show this to invite someone, unless the server is closed
+const name = topic.slice("my-game/".length); // show this to invite someone
 ```
 
 On an open server nothing "does not exist": a mistyped name opens a new, empty world. Names people think up can be guessed,
 so make creating a secret world the first choice.
 
-A closed server only opens topics that end in a code its operator made, such as `my-game/k3v9...`. `gameTopic` builds exactly
-that from a pasted code, and one code works in every game. Leave out the button that creates worlds there:
+A closed server only opens topics of spaces, and only with an access code or a ticket: see the next recipe. It makes no
+worlds for strangers, so leave out the button that creates worlds there:
 `(await (await fetch("http://localhost:8080/health")).json()).closed` tells you.
+
+### Closed server with spaces: access code or your own login
+
+Whoever runs the closed Skwer server (the operator) gives your game a **space**. A space owns every
+topic that starts with its prefix, for example `town/`. In a space the topic is only a name, like `town/bartek-world`:
+show it, link it, list it. What lets a player in is a **ticket**: a signed pass for one player and one topic, valid for
+minutes. The Skwer client library gets the ticket in one of two ways, chosen with the `access` option of `join`:
+
+| Your game | You get from the operator | Players get in with | `join` option |
+|---|---|---|---|
+| Only a page, no server of its own | Access codes (each opens some topics of the space) | The access code the operator gave them | `access: { invite: code }` |
+| Has its own server (game backend) with a login | A space with your public key registered | Being logged in to your game | `access: { ticket: fn }` |
+
+Either way: the world name goes into the topic, the access code or ticket never does. Both travel only in request bodies
+and the WebSocket, never in the page address.
+
+**Access code.** The start form asks for the world name and, in a password field, the access code. On every connect the
+Skwer client library sends the access code to the Skwer server (`POST /tickets`) and gets a ticket back. The code goes
+nowhere else. Complete page: /examples/coins/after.html.
+
+```js browser
+// <form><input id="world" required> <input id="code" type="password" required> <button>Join</button> <output></output></form>
+import { join, gameTopic } from "./skwer.js";
+const form = document.querySelector("form"), problem = document.querySelector("output");
+const world = document.querySelector("input"), code = document.querySelectorAll("input")[1];
+const w = await new Promise((done) => {
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const t = join(`localhost:8080/${gameTopic("town", world.value)}`, { access: { invite: code.value } });
+    const refused = await t.ready.then(() => "", (err) => err.message);
+    if (!refused) return done(t);
+    t.leave(); // no_ticket, bad_invite, invite_expired, invite_used_up, wrong_topic, banned: say so and ask again
+    problem.textContent = /wrong_topic/.test(refused) ? "This code does not open this world." : "This code does not work.";
+  };
+});
+form.hidden = true;
+```
+
+**Your own login.** Your game backend decides who may play and signs the ticket; the game page only passes it on. Make a
+key pair once with `skwer keys`. Give the `public` half to the operator, who registers it on your space. Keep `private`
+in your game backend's secrets. In the game page, the Skwer client library calls `fn` with `{ topic, host, player }`
+whenever it needs a ticket:
+
+```js browser
+import { join } from "./skwer.js";
+const w = join("localhost:8080/chess/game-1", {
+  access: {
+    ticket: async (req) => {
+      const r = await fetch("/api/skwer-ticket", { method: "POST", body: JSON.stringify(req) }); // your login cookie goes along
+      if (r.status === 403) return ""; // not allowed: w.ready rejects with no_ticket
+      if (!r.ok) throw new Error("login server: " + r.status); // out of reach: the library asks again
+      return r.text();
+    },
+  },
+});
+await w.ready;
+```
+
+In your game backend (Node 22, with /examples/sign-ticket.mjs copied next to it):
+
+```text
+import { signTicket } from "./sign-ticket.mjs";
+app.post("/api/skwer-ticket", requireLogin, express.json({ type: "*/*" }), (req, res) => {
+  const { topic, host, player } = req.body;
+  // A ticket for "chess/*" would open every game, so never sign a * that came from a page.
+  if (!topic.startsWith("chess/") || topic.includes("*") || !mayPlay(req.user, topic)) return res.sendStatus(403); // your rules
+  res.type("text").send(signTicket(process.env.SKWER_TICKET_KEY, { space: "sp_...", host, topic, player }));
+});
+```
+
+`player` binds the ticket to the key in this player's browser, so a copied ticket is useless in another browser.
+`role: "watch"` in `signTicket` makes a spectator. `ttl` sets how long the ticket is valid, 15 minutes by default; the
+Skwer server checks it only when the player joins.
 
 ### Create once
 
@@ -400,7 +473,9 @@ Events are not stored. Whoever is offline or joins later does not get them.
 | Others move in jumps | Drawn from `get` in place of `smooth`, or `snap` is too small |
 | A thing slides across the map when it should teleport | `smooth` without `snap` |
 | `Failed to resolve module` or a CORS error for `skwer.js` | The file is not next to the page, or the page was opened from `file://`. Serve the folder. |
-| `refused: unknown_topic` | The server is closed and the topic does not end in a valid code. |
+| `refused: unknown_topic` | The server is closed and no space owns this topic: check the game prefix with the operator. |
+| `refused: open_server` | `join` got an access code, but the server runs without `--closed`: leave out `access`, or start it with `--closed`. |
+| `refused: no_ticket`, `bad_invite`, `wrong_topic` | The topic belongs to a space: pass `access` to `join` with an access code that opens this topic. |
 | `refused: address_full` | Too many tabs or players from one address, see `--ip-conns` in /docs/CONFIG.md |
 | Two windows do not see each other | Different topic or server. Open the second window with the first one's Copy link, do not retype or print the topic. |
 | The world is empty after everyone left | Server runs with `--data ""` (then `/health` says `"saves":false`), or the entity has `life: "session"` |

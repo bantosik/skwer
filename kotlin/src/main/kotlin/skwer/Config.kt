@@ -11,8 +11,9 @@ class Config {
     var origins = "*"
     var closed = false
     var adminToken = ""
-    var codePeers = 20L
-    var codeBytes = 5L shl 20
+    var spacePeers = 20L
+    var spaceBytes = 5L shl 20
+    var ticketTtl = 15 * 60 * SEC
     var tick = 66 * MS
     var grace = 10 * SEC
     var save = 5 * SEC
@@ -43,10 +44,11 @@ private val FLAGS = listOf(
     Flag("data", Kind.STRING, "Directory for saved worlds, one file per topic. Empty string keeps everything in memory only.", { it.data }) { c, v -> c.data = v },
     Flag("host", Kind.STRING, "Public host name (with port if not 443/80) that clients connect to. Set it when a reverse proxy changes the Host header. Empty uses the Host header.", { it.host }) { c, v -> c.host = v },
     Flag("origins", Kind.STRING, "Comma-separated page origins allowed to connect, for example https://my.game. * allows any.", { it.origins }) { c, v -> c.origins = v },
-    Flag("closed", Kind.BOOL, "Only open topics that end in a code made through the admin API. Needs --admin-token.", { it.closed }) { c, v -> c.closed = parseBool(v) },
+    Flag("closed", Kind.BOOL, "Only open topics of a space made through the admin API, with a ticket or an open rule of the space. Needs --admin-token.", { it.closed }) { c, v -> c.closed = parseBool(v) },
     Flag("admin-token", Kind.STRING, "Secret for the admin API, at least 16 characters. Prefer the environment variable: flags are visible to other programs.", { it.adminToken }) { c, v -> c.adminToken = v },
-    Flag("code-peers", Kind.INT, "Clients per code, over all its worlds, unless the code says otherwise.", { it.codePeers }) { c, v -> c.codePeers = parseInt(v) },
-    Flag("code-bytes", Kind.INT, "Size of all worlds of a code together, in bytes, unless the code says otherwise.", { it.codeBytes }) { c, v -> c.codeBytes = parseInt(v) },
+    Flag("space-peers", Kind.INT, "Clients per space, over all its worlds, unless the space says otherwise.", { it.spacePeers }) { c, v -> c.spacePeers = parseInt(v) },
+    Flag("space-bytes", Kind.INT, "Size of all worlds of a space together, in bytes, unless the space says otherwise.", { it.spaceBytes }) { c, v -> c.spaceBytes = parseInt(v) },
+    Flag("ticket-ttl", Kind.DURATION, "How long a ticket made from an access code stays valid. It is checked when a client joins, not while it plays.", { it.ticketTtl }) { c, v -> c.ticketTtl = parseDuration(v) },
     Flag("tick", Kind.DURATION, "How often changes are sent to clients. It is also the default send interval of the client.", { it.tick }) { c, v -> c.tick = parseDuration(v) },
     Flag("grace", Kind.DURATION, "How long a dropped client keeps its id, claims and session entities. A clean leave has no grace.", { it.grace }) { c, v -> c.grace = parseDuration(v) },
     Flag("save", Kind.DURATION, "How often changed worlds are written to disk. A crash can lose up to this much.", { it.save }) { c, v -> c.save = parseDuration(v) },
@@ -215,7 +217,7 @@ fun loadConfig(args: List<String>, env: Map<String, String> = System.getenv()): 
     if (c.tick < 5 * Config.MS || c.save <= 0 || c.grace < 0 ||
         c.maxPeers < 1 || c.maxTopics < 1 || c.maxEntities < 1 || c.maxValue < 2 || c.rateMsgs < 1 || c.ipConns < 1
     ) throw ConfigError("tick must be at least 5ms, save must be positive, and all limits at least 1")
-    if (c.codePeers < 1 || c.codeBytes < 1) throw ConfigError("code-peers and code-bytes must be at least 1")
+    if (c.spacePeers < 1 || c.spaceBytes < 1) throw ConfigError("space-peers and space-bytes must be at least 1")
     if (c.closed && c.adminToken.toByteArray().size < 16) throw ConfigError("closed needs an admin-token of at least 16 characters, set ${envName("admin-token")}")
     if (!c.closed && c.adminToken.isNotEmpty()) throw ConfigError("admin-token is set but the server is open to everyone; add --closed")
     c.proxyNets = parseNets(c.proxies)
