@@ -165,10 +165,75 @@ A closed server only opens topics that end in a code its operator made, such as 
 that from a pasted code, and one code works in every game. Leave out the button that creates worlds there:
 `(await (await fetch("http://localhost:8080/health")).json()).closed` tells you.
 
-A closed server can also have spaces: then the topic is a plain name and an access code or a ticket lets the player in,
-see "Spaces and tickets" in /docs/CONFIG.md. Add a password field for the access code to the form and pass it to `join`:
-`join("localhost:8080/" + topic, { access: { invite: codeInput.value } })`. Never put the access code into the topic or
-the address. A game with its own backend passes `{ access: { ticket: fn } }` instead, where `fn` asks the backend.
+Spaces (next recipe) work differently: there the world name is not secret, and an access code or a ticket lets people in.
+
+### Closed server with spaces: access code or your own login
+
+The server's operator may hand you a **space** instead of a code. A space owns every topic that starts with its prefix,
+for example `town/`. Inside it the topic is only a name, like `town/bartek-world`: show it, link it, list it. What lets a
+player in is a **ticket**, a short-lived signed pass that names the topic and the player. The client gets the ticket for
+you in one of two ways, chosen with the `access` option of `join`:
+
+| Your game | You get from the operator | Players get in with | `join` option |
+|---|---|---|---|
+| A static page, no server of your own | Access codes (each opens some topics of the space) | The access code they were given | `access: { invite: code }` |
+| Has its own server and login | A space with your public key in it | Being logged in to your game | `access: { ticket: fn }` |
+
+Either way: the world name goes into the topic, the access code or ticket never does. Both travel only in request bodies
+and the WebSocket, never in the page address.
+
+**Access code.** The start form asks for the world name and, in a password field, the code. The library swaps the code
+for a ticket at the server on every connect, so the code itself only goes to the server. Complete page: /examples/coins/after.html.
+
+```js browser
+// <form><input id="world" required> <input id="code" type="password" required> <button>Join</button> <output></output></form>
+import { join, gameTopic } from "./skwer.js";
+const form = document.querySelector("form"), problem = document.querySelector("output");
+const world = document.querySelector("input"), code = document.querySelectorAll("input")[1];
+const w = await new Promise((done) => {
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const t = join(`localhost:8080/${gameTopic("town", world.value)}`, { access: { invite: code.value } });
+    const refused = await t.ready.then(() => "", (err) => err.message);
+    if (!refused) return done(t);
+    t.leave(); // no_ticket, bad_invite, invite_expired, invite_used_up, wrong_topic, banned: say so and ask again
+    problem.textContent = /wrong_topic/.test(refused) ? "This code does not open this world." : "This code does not work.";
+  };
+});
+form.hidden = true;
+```
+
+**Your own login.** Your server decides who may play and signs the ticket; the page only passes it on. Make a key pair
+once with `skwer keys`, give the `public` half to the operator for your space, and keep `private` in your server's
+secrets. In the page, `fn` is called with `{ topic, host, player }` whenever a new ticket is needed:
+
+```js browser
+import { join } from "./skwer.js";
+const w = join("localhost:8080/chess/game-1", {
+  access: {
+    ticket: async (req) => {
+      const r = await fetch("/api/skwer-ticket", { method: "POST", body: JSON.stringify(req) }); // your login cookie goes along
+      if (!r.ok) throw new Error("not allowed"); // the page shows it as a failed connection and tries again
+      return r.text();
+    },
+  },
+});
+await w.ready;
+```
+
+On your server (Node 22, with /examples/sign-ticket.mjs copied next to it):
+
+```text
+import { signTicket } from "./sign-ticket.mjs";
+app.post("/api/skwer-ticket", requireLogin, express.json({ type: "*/*" }), (req, res) => {
+  const { topic, host, player } = req.body;
+  if (!topic.startsWith("chess/") || !mayPlay(req.user, topic)) return res.sendStatus(403); // your rules
+  res.type("text").send(signTicket(process.env.SKWER_TICKET_KEY, { space: "sp_...", host, topic, player }));
+});
+```
+
+`player` binds the ticket to this browser's key, so a copied ticket is useless elsewhere. Use `role: "watch"` in
+`signTicket` for spectators. Tickets last 15 minutes by default and are checked only when joining.
 
 ### Create once
 
