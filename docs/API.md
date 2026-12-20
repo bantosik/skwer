@@ -29,7 +29,7 @@ The topic has 1 to 128 characters from `A-Z a-z 0-9 . _ / -`. It is created when
 | Option | Default | Meaning |
 |---|---|---|
 | `identity` | `"auto"` | `"auto"` signs in with a key pair kept in the browser. `"guest"` uses a random secret instead. Browsers allow key pairs only on `https` and `localhost`; elsewhere `"auto"` falls back to guest. |
-| `access` | none | For a topic of a space on a closed server, see "Spaces" in [CONFIG.md](CONFIG.md). `{ invite: code }` swaps an access code the player typed for a ticket at the server. `{ ticket: fn }` calls `fn({ topic, host, player })` and expects a ticket your own backend signed; it is called again when the last ticket has less than 30 s left. Leave it out for open topics. |
+| `access` | none | For a topic of a space on a closed server, see "Spaces" in [CONFIG.md](CONFIG.md). `{ invite: code }`: the player typed an access code; the library swaps it for a ticket at the Skwer server (`POST /tickets`). `{ ticket: fn }`: the library calls `fn({ topic, host, player })`, which returns a ticket signed by your game backend; it is called again when the last ticket has less than 30 s left. Leave it out for open topics. |
 
 The access code and the ticket travel only in request bodies and the WebSocket, never in an address. A refused code
 rejects `ready` with its reason, such as `bad_invite`, `invite_used_up`, `wrong_topic` or `no_ticket`.

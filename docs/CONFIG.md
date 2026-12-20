@@ -95,120 +95,144 @@ closed stay on disk, but nobody can open them.
 
 ## Spaces and tickets
 
-With codes, the world's name is its password: `town/k3v9...` is both. Anyone who sees the name can get in, and you cannot
-let one person in without telling them the name. A **space** keeps the two apart:
+A space lets a game use plain world names on a closed Skwer server and still decide who gets in.
 
-- The space owns every topic that starts with its **prefix**, such as `town/`. Those topics are plain names like
-  `town/bartek-world`: safe to show, link and list.
-- To enter one, a client needs a **ticket**: a signed pass, valid for minutes, that names the topic, the role (`play` or
-  `watch`) and the player. The server checks it when the client joins.
-- The space also holds the limits (players, storage) that all its worlds share, like a code does.
+**Words used in this section**
 
-On a closed server, a topic under a space's prefix follows only that space's rules. Every other topic still needs a code,
-so codes and spaces can be used side by side. Below is the usual setup, one step at a time. All calls use the admin token,
-so run them from your own machine or your backend, never from a page.
+| Word | Means |
+|---|---|
+| Skwer server | The process started with `skwer serve --closed`. |
+| Operator | Whoever holds `SKWER_ADMIN_TOKEN` and calls the admin API. |
+| Game page | The game in the player's browser. It uses the Skwer client library (`skwer.js`). |
+| Game backend | A server the game maker runs, with its own login. Optional. |
+| Space | A group of topics on the Skwer server, all starting with one prefix, such as `town/`. |
+| Ticket | A pass for one player into one topic (or topics starting with a prefix), valid for minutes. |
+| Access code | A secret the operator gives to people. The game page swaps it for a ticket. |
 
-### 1. Make a space for your game
+**How it fits together.** With codes (previous section), a topic such as `town/k3v9...` is name and password at once.
+In a space the topic is only a name, such as `town/bartek-world`, safe to show and share. To join it, the game page needs
+a ticket. The Skwer server checks the ticket when the player joins: its signature, its topic, its player, its expiry.
+The space also holds the limits (players, storage) that all its worlds share.
 
-Do this once per game (or per customer). You choose the prefix; it must not overlap another space's.
+On a closed Skwer server, a topic that starts with a space's prefix follows only that space's rules. Every other topic
+still needs a code, so codes and spaces work side by side.
+
+### Step 1. The operator makes a space
+
+Done once per game. The operator picks the prefix; it must not overlap another space's prefix.
 
 ```sh
 A="Authorization: Bearer $SKWER_ADMIN_TOKEN"
 curl -H "$A" -d '{"prefix":"town/","note":"Town game","maxPeers":50}' http://localhost:8080/admin/spaces
 ```
 
-The answer holds the space's `id`, such as `sp_3f9a1c2b7d4e`. You need it in every later call (written `ID` below).
-From now on `town/anything` is refused with `no_ticket` until you choose a way in. Pick one or more of 2a, 2b and 2c.
+The Skwer server answers with the space's `id`, such as `sp_3f9a1c2b7d4e`. Later calls put it in the path where `ID` is
+written. Right after this step every `town/...` topic is refused with `no_ticket`, because no way in exists yet.
+Steps 2a, 2b and 2c each add one way in. Use any of them.
 
-### 2a. Hand out access codes (games without a backend)
+### Step 2a. Access codes, for a game page without a game backend
 
-Use this when your game is only a page. You make a code, give it to a player (in an email, a chat message, on paper), and
-they type it into the game's start form next to the world name. Here the code opens every world whose name starts with
-`town/bartek-`, for at most 5 different players, until the end of January:
+The operator makes an access code and gives it to players by any channel: email, chat, paper. A player types it into the
+game page's start form, next to the world name. This example code opens every topic starting with `town/bartek-`, for at
+most 5 different players, until the end of January 2027:
 
 ```sh
 curl -H "$A" -d '{"topic":"town/bartek-*","uses":5,"expires":"2027-01-31T00:00:00Z","note":"Bartek and friends"}' \
   http://localhost:8080/admin/spaces/ID/invites
 ```
 
-The answer holds the `code`. It is shown only this once; the server keeps just its hash. When a player joins with it, this
-happens without anything more from you:
+The answer holds the access code in `code`. It appears only in this answer; the Skwer server stores just its hash.
+When a player joins with it, the following happens, with no further work from the operator or the game maker:
 
-1. The page calls `join("host/town/bartek-world", { access: { invite: code } })`.
-2. The library sends the code, the topic and a signature by the player's key to `POST /tickets` (in the body, never the address).
-3. The server checks the code, its topic, uses and expiry, counts the player, and answers with a ticket for that player and topic.
-4. The library opens the WebSocket and shows the ticket in `hello`. It asks for a new ticket by itself when it reconnects later.
+1. The game page calls `join("engine.example/town/bartek-world", { access: { invite: code } })`.
+2. The Skwer client library sends the access code, the topic and a signature by the player's browser key to
+   `POST /tickets` on the Skwer server, in the request body.
+3. The Skwer server checks the access code (topic, uses left, expiry), counts the player, and answers with a ticket for this
+   player and this topic.
+4. The Skwer client library opens the WebSocket and sends the ticket in its `hello`. On a later reconnect it asks for a new
+   ticket by itself.
 
-Remove a code with `DELETE /admin/spaces/ID/invites/IID`: nobody new gets in with it, and the worlds stay.
+To stop an access code, the operator calls `DELETE /admin/spaces/ID/invites/IID`. Nobody new gets in with it; the worlds
+stay.
 
-### 2b. Sign tickets in your own backend (games with a login)
+### Step 2b. Tickets from a game backend, for a game with its own login
 
-Use this when your game already knows who its players are. Your server decides who may enter which world and signs the
-ticket itself; this server only checks the signature. First make a key pair:
+Here the game backend decides who may enter which world, and signs the ticket itself. The Skwer server only checks the
+signature against a public key the operator registered. First the game maker makes a key pair:
 
 ```sh
 skwer keys
 ```
 
-It prints `private` and `public`. Keep `private` in your backend's secrets (it never comes here) and register `public` on
-the space:
+The output has `private` and `public`. `private` goes into the game backend's secrets and nowhere else. The operator
+registers `public` on the space:
 
 ```sh
 curl -H "$A" -X PATCH -d '{"keys":["<public>"]}' http://localhost:8080/admin/spaces/ID
 ```
 
-Then the page calls `join(..., { access: { ticket: fn } })`; `fn` asks your backend, which checks the login and answers
-with `signTicket(...)` from [examples/sign-ticket.mjs](/examples/sign-ticket.mjs). The recipe "Closed server with spaces"
-in [llms.txt](llms.txt) has both sides. To change keys, register the new one next to the old, switch your backend, then
-remove the old one with the same `PATCH`: tickets signed by a removed key stop working at the next join.
+Then the game page calls `join(..., { access: { ticket: fn } })`. The Skwer client library calls `fn` whenever it needs a
+ticket; `fn` asks the game backend, which checks its own login and returns `signTicket(...)` from
+[examples/sign-ticket.mjs](/examples/sign-ticket.mjs). The recipe "Closed server with spaces" in [llms.txt](llms.txt) shows
+the game page and the game backend side by side.
 
-### 2c. Leave some topics open (lobbies, demos)
+To replace the key: register the new public key next to the old one, switch the game backend to the new private key, then
+remove the old public key with the same `PATCH`. Tickets signed with a removed key are refused at the next join.
 
-Use this for a place anyone may look into or play in without a ticket. Here everyone may watch the lobby worlds, but not
-change them:
+### Step 2c. Open topics, for lobbies and demos
+
+An open rule lets everyone into some topics without a ticket. This one lets anyone watch, but not change, the topics that
+start with `town/lobby/`:
 
 ```sh
 curl -H "$A" -X PATCH -d '{"open":[{"topic":"town/lobby/*","role":"watch"}]}' http://localhost:8080/admin/spaces/ID
 ```
 
-### 3. Watch what happens, and act
+### Step 3. The operator watches and acts
 
-The space keeps a log of who redeemed which code, from where, and what was refused:
+The Skwer server keeps a log per space: which access code was used, by which player, from which address, and what was
+refused.
 
 ```sh
 curl -H "$A" http://localhost:8080/admin/spaces/ID/events
 ```
 
-A code used by many different players from many addresses has probably leaked: remove it and make a new one. To send one
-player away (their id is `w.player` in the game, or `player` in the events), ban them:
+An access code used by many different players from many addresses has probably leaked: delete it and make a new one.
+To remove one player, the operator bans their player id (in the game page it is `w.player`; in the log it is `player`):
 
 ```sh
 curl -H "$A" -d '{"player":"p_..."}' http://localhost:8080/admin/spaces/ID/bans
 ```
 
-They are disconnected from every world of the space and refused until you `DELETE /admin/spaces/ID/bans/p_...`.
-Player ids are made by the players' own browsers, so a new browser is a new player: with access codes, a ban slows
-someone down and removing the code stops them. Where a ban must hold, use 2b, where your login decides.
+The player is disconnected from every world of the space and refused until `DELETE /admin/spaces/ID/bans/p_...`.
+A player id comes from a key the player's browser makes, so a new browser is a new player. With access codes a ban slows
+someone down and deleting the code stops them. Where a ban must hold, use step 2b: then the game backend's login decides.
 
-### Reference
+### Reference: admin API for spaces
+
+All calls need the header `Authorization: Bearer $SKWER_ADMIN_TOKEN`. Errors are JSON with `error` and `code`.
 
 | Call | Does |
 |---|---|
-| `POST /admin/spaces` | Makes a space. JSON: `prefix` (required, lower-case names ending in `/`, not overlapping another space), optional `note`, `maxPeers`, `maxBytes`, `keys` (up to 8 raw Ed25519 public keys, base64url), `open` (list of `{topic, role}`), `origins` (pages allowed to embed it, such as `https://my.game`; empty allows any that `--origins` allows). Answers 201 with `id`. |
-| `GET /admin/spaces` | `{"spaces":[...]}` with its settings, `bans`, the number of `invites`, and `peers`, `bytes`, `worlds` used now. |
-| `PATCH /admin/spaces/ID` | Changes `note`, `maxPeers`, `maxBytes`, `keys`, `open` or `origins`. Removing a key rotates it: its tickets stop working at the next join. |
-| `DELETE /admin/spaces/ID` | Sends everyone away and **deletes all worlds of the space for good**. |
-| `POST /admin/spaces/ID/invites` | Makes an access code. `topic` is required: one topic, or a start ending in `*` (`town/*` for the whole space, said out loud). Optional: `role` (`play` or `watch`), `uses` (players, 0 for no limit), `expires` (RFC 3339), `note`. **The code is shown only here.** |
-| `GET /admin/spaces/ID/invites`, `DELETE /admin/spaces/ID/invites/IID` | Lists or removes access codes. Removing one keeps the worlds; tickets already made from it last until they expire. |
-| `GET /admin/spaces/ID/events` | The last 1000 events of the space: `redeem` and `redeem_refused` (with `invite`, `player`, `from` address and the refusal `code`), `join_refused` (a ticket that did not fit), `invite_made`, `invite_removed`, `ban`, `unban`. Never a code, ticket or key. They are in memory only; each is also a line starting with `audit` in the server log. |
-| `POST /admin/spaces/ID/bans` `{"player":"p_..."}`, `DELETE /admin/spaces/ID/bans/PLAYER` | Sends a player away from every world of the space and refuses them until the ban is removed. |
+| `POST /admin/spaces` | Makes a space. JSON: `prefix` (required: lower-case names ending in `/`, not overlapping another space), optional `note`, `maxPeers`, `maxBytes`, `keys` (up to 8 Ed25519 public keys from `skwer keys`), `open` (list of `{topic, role}`), `origins` (web pages allowed to use the space, such as `https://my.game`; empty means any page that `--origins` allows). Answers 201 with `id`. |
+| `GET /admin/spaces` | `{"spaces":[...]}`: settings, `bans`, number of `invites`, and current use: `peers`, `bytes`, `worlds`. |
+| `PATCH /admin/spaces/ID` | Changes `note`, `maxPeers`, `maxBytes`, `keys`, `open` or `origins`. Each given field replaces the old value. |
+| `DELETE /admin/spaces/ID` | Disconnects everyone and **deletes all worlds of the space for good**. |
+| `POST /admin/spaces/ID/invites` | Makes an access code. `topic` is required: one topic, or a prefix ending in `*` (`town/*` for the whole space). Optional: `role` (`play` or `watch`), `uses` (number of different players, 0 for no limit), `expires` (RFC 3339 time), `note`. **The answer is the only place the code appears.** |
+| `GET /admin/spaces/ID/invites` | Lists the access codes, without the codes themselves, with `used` counts. |
+| `DELETE /admin/spaces/ID/invites/IID` | Deletes an access code. Worlds stay. Tickets made from it before stay valid until they expire. |
+| `GET /admin/spaces/ID/events` | The last 1000 events: `redeem`, `redeem_refused`, `join_refused`, `invite_made`, `invite_removed`, `ban`, `unban`, with `player`, `from` (address), `invite` and the refusal `code`. Never an access code, ticket or key. Kept in memory; each event is also a line starting with `audit` in the Skwer server's log. |
+| `POST /admin/spaces/ID/bans` | `{"player":"p_..."}`. Disconnects the player from every world of the space and refuses them from then on. |
+| `DELETE /admin/spaces/ID/bans/PLAYER` | Lifts a ban. |
 
-A ticket from an access code lasts `--ticket-ttl` and is checked only when a client joins, so it never ends a game in
-progress. An access code with `uses` counts players, so the same player coming back does not use it up. `POST /tickets`
-takes 30 tries per address and minute.
+**Tickets.** A ticket made from an access code is valid for `--ticket-ttl` (15 minutes by default). The Skwer server checks
+a ticket only when a player joins, so an expiring ticket never ends a game in progress. An access code with `uses` counts
+different players: the same player coming back does not use it up. `POST /tickets` accepts 30 requests per address per
+minute.
 
-Spaces and their access codes (only hashes) are in `spaces.json` in `--data`, their worlds in `codes/ID/`, and the key this
-server signs tickets with in `ticket-key`. Back them up with the rest.
+**Backups.** The Skwer server keeps spaces and access-code hashes in `spaces.json` in `--data`, the worlds of a space in
+`codes/ID/`, and the key it signs tickets with in `ticket-key`. Back up all three together, and protect `ticket-key` like
+`SKWER_ADMIN_TOKEN`.
 
 ## Running in a container
 

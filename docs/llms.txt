@@ -169,21 +169,22 @@ Spaces (next recipe) work differently: there the world name is not secret, and a
 
 ### Closed server with spaces: access code or your own login
 
-The server's operator may hand you a **space** instead of a code. A space owns every topic that starts with its prefix,
-for example `town/`. Inside it the topic is only a name, like `town/bartek-world`: show it, link it, list it. What lets a
-player in is a **ticket**, a short-lived signed pass that names the topic and the player. The client gets the ticket for
-you in one of two ways, chosen with the `access` option of `join`:
+Whoever runs the closed Skwer server (the operator) may give your game a **space** instead of codes. A space owns every
+topic that starts with its prefix, for example `town/`. In a space the topic is only a name, like `town/bartek-world`:
+show it, link it, list it. What lets a player in is a **ticket**: a signed pass for one player and one topic, valid for
+minutes. The Skwer client library gets the ticket in one of two ways, chosen with the `access` option of `join`:
 
 | Your game | You get from the operator | Players get in with | `join` option |
 |---|---|---|---|
-| A static page, no server of your own | Access codes (each opens some topics of the space) | The access code they were given | `access: { invite: code }` |
-| Has its own server and login | A space with your public key in it | Being logged in to your game | `access: { ticket: fn }` |
+| Only a page, no server of its own | Access codes (each opens some topics of the space) | The access code the operator gave them | `access: { invite: code }` |
+| Has its own server (game backend) with a login | A space with your public key registered | Being logged in to your game | `access: { ticket: fn }` |
 
 Either way: the world name goes into the topic, the access code or ticket never does. Both travel only in request bodies
 and the WebSocket, never in the page address.
 
-**Access code.** The start form asks for the world name and, in a password field, the code. The library swaps the code
-for a ticket at the server on every connect, so the code itself only goes to the server. Complete page: /examples/coins/after.html.
+**Access code.** The start form asks for the world name and, in a password field, the access code. On every connect the
+Skwer client library sends the access code to the Skwer server (`POST /tickets`) and gets a ticket back. The code goes
+nowhere else. Complete page: /examples/coins/after.html.
 
 ```js browser
 // <form><input id="world" required> <input id="code" type="password" required> <button>Join</button> <output></output></form>
@@ -203,9 +204,10 @@ const w = await new Promise((done) => {
 form.hidden = true;
 ```
 
-**Your own login.** Your server decides who may play and signs the ticket; the page only passes it on. Make a key pair
-once with `skwer keys`, give the `public` half to the operator for your space, and keep `private` in your server's
-secrets. In the page, `fn` is called with `{ topic, host, player }` whenever a new ticket is needed:
+**Your own login.** Your game backend decides who may play and signs the ticket; the game page only passes it on. Make a
+key pair once with `skwer keys`. Give the `public` half to the operator, who registers it on your space. Keep `private`
+in your game backend's secrets. In the game page, the Skwer client library calls `fn` with `{ topic, host, player }`
+whenever it needs a ticket:
 
 ```js browser
 import { join } from "./skwer.js";
@@ -221,7 +223,7 @@ const w = join("localhost:8080/chess/game-1", {
 await w.ready;
 ```
 
-On your server (Node 22, with /examples/sign-ticket.mjs copied next to it):
+In your game backend (Node 22, with /examples/sign-ticket.mjs copied next to it):
 
 ```text
 import { signTicket } from "./sign-ticket.mjs";
@@ -232,8 +234,9 @@ app.post("/api/skwer-ticket", requireLogin, express.json({ type: "*/*" }), (req,
 });
 ```
 
-`player` binds the ticket to this browser's key, so a copied ticket is useless elsewhere. Use `role: "watch"` in
-`signTicket` for spectators. Tickets last 15 minutes by default and are checked only when joining.
+`player` binds the ticket to the key in this player's browser, so a copied ticket is useless in another browser.
+`role: "watch"` in `signTicket` makes a spectator. `ttl` sets how long the ticket is valid, 15 minutes by default; the
+Skwer server checks it only when the player joins.
 
 ### Create once
 
