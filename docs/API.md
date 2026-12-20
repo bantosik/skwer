@@ -36,7 +36,7 @@ rejects `ready` with its reason, such as `bad_invite`, `invite_used_up`, `wrong_
 
 ```js browser
 import { join, gameTopic } from "./skwer.js";
-const [nameField, codeField] = document.querySelectorAll("input");
+const inputs = document.querySelectorAll("input"), nameField = inputs[0], codeField = inputs[1];
 // static game: the player typed the world name and an access code into the start form
 const w = join(`engine.example/${gameTopic("town", nameField.value)}`, { access: { invite: codeField.value } });
 // game with a backend: it decides who may play and signs the ticket (examples/sign-ticket.mjs)
