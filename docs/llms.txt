@@ -165,6 +165,11 @@ A closed server only opens topics that end in a code its operator made, such as 
 that from a pasted code, and one code works in every game. Leave out the button that creates worlds there:
 `(await (await fetch("http://localhost:8080/health")).json()).closed` tells you.
 
+A closed server can also have spaces: then the topic is a plain name and an access code or a ticket lets the player in,
+see "Spaces and tickets" in /docs/CONFIG.md. Add a password field for the access code to the form and pass it to `join`:
+`join("localhost:8080/" + topic, { access: { invite: codeInput.value } })`. Never put the access code into the topic or
+the address. A game with its own backend passes `{ access: { ticket: fn } }` instead, where `fn` asks the backend.
+
 ### Create once
 
 ```js run
@@ -401,6 +406,7 @@ Events are not stored. Whoever is offline or joins later does not get them.
 | A thing slides across the map when it should teleport | `smooth` without `snap` |
 | `Failed to resolve module` or a CORS error for `skwer.js` | The file is not next to the page, or the page was opened from `file://`. Serve the folder. |
 | `refused: unknown_topic` | The server is closed and the topic does not end in a valid code. |
+| `refused: no_ticket`, `bad_invite`, `wrong_topic` | The topic belongs to a space: pass `access` to `join` with an access code that opens this topic. |
 | `refused: address_full` | Too many tabs or players from one address, see `--ip-conns` in /docs/CONFIG.md |
 | Two windows do not see each other | Different topic or server. Open the second window with the first one's Copy link, do not retype or print the topic. |
 | The world is empty after everyone left | Server runs with `--data ""` (then `/health` says `"saves":false`), or the entity has `life: "session"` |

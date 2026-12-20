@@ -17,7 +17,7 @@ Durations look like `500ms`, `10s`, `1h`.
 |---|---|---|---|
 | `--addr` | `SKWER_ADDR` | `:8080` | Address to listen on. |
 | `--admin-token` | `SKWER_ADMIN_TOKEN` | `""` | Secret for the admin API, at least 16 characters. Prefer the environment variable: flags are visible to other programs. |
-| `--closed` | `SKWER_CLOSED` | `false` | Only open topics that end in a code made through the admin API. Needs --admin-token. |
+| `--closed` | `SKWER_CLOSED` | `false` | Only open topics that end in a code made through the admin API, or topics of a space with a ticket. Needs --admin-token. |
 | `--code-bytes` | `SKWER_CODE_BYTES` | `5242880` | Size of all worlds of a code together, in bytes, unless the code says otherwise. |
 | `--code-peers` | `SKWER_CODE_PEERS` | `20` | Clients per code, over all its worlds, unless the code says otherwise. |
 | `--data` | `SKWER_DATA` | `./data` | Directory for saved worlds, one file per topic. Empty string keeps everything in memory only. |
@@ -33,6 +33,7 @@ Durations look like `500ms`, `10s`, `1h`.
 | `--rate` | `SKWER_RATE` | `200` | Messages per second accepted from one client. Short bursts of twice as many are fine. |
 | `--save` | `SKWER_SAVE` | `5s` | How often changed worlds are written to disk. A crash can lose up to this much. |
 | `--tick` | `SKWER_TICK` | `66ms` | How often changes are sent to clients. It is also the default send interval of the client. |
+| `--ticket-ttl` | `SKWER_TICKET_TTL` | `15m0s` | How long a ticket made from an access code stays valid. It is checked when a client joins, not while it plays. |
 <!-- end -->
 
 ## What the server serves
@@ -91,6 +92,44 @@ and values, and 4096 bytes for each world; players themselves are free, so peopl
 
 Codes are in `codes.json` in `--data`, their worlds in `codes/ID/`. Back them up together. Worlds from before the server was
 closed stay on disk, but nobody can open them.
+
+## Spaces and tickets
+
+Codes make the world's name its password. A space keeps the two apart: its topics are plain names, safe to show and share,
+and getting in takes a **ticket**, a short-lived token that names the topic, the role and usually the player. A space owns
+every topic under its prefix, such as `town/`, and holds the limits that codes hold. On a closed server a topic under a
+space's prefix follows the space's rules only; every other topic still needs a code.
+
+```sh
+A="Authorization: Bearer $SKWER_ADMIN_TOKEN"
+curl -H "$A" -d '{"prefix":"town/","note":"Town","open":[{"topic":"town/lobby/*","role":"watch"}]}' http://localhost:8080/admin/spaces
+curl -H "$A" -d '{"topic":"town/*","uses":5,"expires":"2027-01-31T00:00:00Z"}' http://localhost:8080/admin/spaces/ID/invites
+```
+
+There are three ways in, and a space can use any of them:
+
+| Way | Who signs the ticket | For |
+|---|---|---|
+| Access code (invite) | This server, at `POST /tickets` | Static games: the player types a world name and the code, `join(..., { access: { invite } })` swaps it for a ticket. |
+| Your backend | Your server, with a key from `skwer keys` whose `public` half is in the space's `keys` | Games with their own login. `join(..., { access: { ticket } })` asks your backend; [examples/sign-ticket.mjs](/examples/sign-ticket.mjs) signs. |
+| Open topic | Nobody | Lobbies and demos: an `open` rule gives a role to everyone. |
+
+| Call | Does |
+|---|---|
+| `POST /admin/spaces` | Makes a space. JSON: `prefix` (required, lower-case names ending in `/`, not overlapping another space), optional `note`, `maxPeers`, `maxBytes`, `keys` (up to 8 raw Ed25519 public keys, base64url), `open` (list of `{topic, role}`), `origins` (pages allowed to embed it, such as `https://my.game`; empty allows any that `--origins` allows). Answers 201 with `id`. |
+| `GET /admin/spaces` | `{"spaces":[...]}` with its settings, `bans`, the number of `invites`, and `peers`, `bytes`, `worlds` used now. |
+| `PATCH /admin/spaces/ID` | Changes `note`, `maxPeers`, `maxBytes`, `keys`, `open` or `origins`. Removing a key rotates it: its tickets stop working at the next join. |
+| `DELETE /admin/spaces/ID` | Sends everyone away and **deletes all worlds of the space for good**. |
+| `POST /admin/spaces/ID/invites` | Makes an access code. Optional: `topic` (one topic, or a start ending in `*`; default the whole prefix), `role` (`play` or `watch`), `uses` (players, 0 for no limit), `expires` (RFC 3339), `note`. **The code is shown only here.** |
+| `GET /admin/spaces/ID/invites`, `DELETE /admin/spaces/ID/invites/IID` | Lists or removes access codes. Removing one keeps the worlds; tickets already made from it last until they expire. |
+| `POST /admin/spaces/ID/bans` `{"player":"p_..."}`, `DELETE /admin/spaces/ID/bans/PLAYER` | Sends a player away from every world of the space and refuses them until the ban is removed. |
+
+A ticket made from an access code is bound to the player who redeemed it and lasts `--ticket-ttl`. It is checked when a
+client joins, not while it plays; the client gets a new one by itself when it reconnects. An access code with `uses` counts
+players, so the same player coming back does not use it up. `POST /tickets` takes 30 tries per address and minute.
+
+Spaces and their access codes (only hashes) are in `spaces.json` in `--data`, their worlds in `codes/ID/`, and the key this
+server signs tickets with in `ticket-key`. Back them up with the rest.
 
 ## Running in a container
 

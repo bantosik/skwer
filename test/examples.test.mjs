@@ -91,6 +91,26 @@ test("coins on a closed server: no create button, a wrong code is explained, the
   await s.stop();
 });
 
+test("examples on a closed server with spaces: a world name and an access code open it", async () => {
+  const token = "test-token-0123456789", s = await startServer(["--closed"], { env: { SKWER_ADMIN_TOKEN: token } });
+  const api = async (path, body) => (await fetch(s.http + "/admin/spaces" + path, { method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(body) })).json();
+  const sp = await api("", { prefix: "coins/" }), { code } = await api(`/${sp.id}/invites`, { topic: "coins/ola-*" });
+  const p = await page(br, s.http + "/examples/coins/after.html");
+  await p.waitForSelector("#access", { state: "visible" });
+  const tryWith = async (name, access, text) => {
+    await p.fill("#name", name); await p.fill("#access", access); await p.click("text=Join");
+    await p.waitForFunction((t) => document.getElementById("problem").textContent.includes(t), text);
+    await p.evaluate(() => (document.getElementById("problem").textContent = ""));
+  };
+  await tryWith("ola-world", "", "needs an access code");
+  await tryWith("ola-world", "wrong", "does not open it");
+  await tryWith("bartek", code, "does not open it");
+  await p.fill("#name", "Ola World"); await p.fill("#access", code); await p.click("text=Join");
+  await p.waitForSelector("#game:not([hidden])");
+  noHash(p); assert.ok(!p.url().includes(code));
+  await p.context().close(); await s.stop(); // the refusals above are logged on purpose
+});
+
 test("coins before integration still runs", async () => {
   const a = await open("coins/before.html"); await sleep(200); quiet(a);
 });

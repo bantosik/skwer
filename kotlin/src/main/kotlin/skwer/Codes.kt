@@ -20,7 +20,7 @@ import kotlin.concurrent.withLock
 const val WORLD_COST = 4096L
 
 /** One invitation. The code itself is told once and never stored, only its hash is. */
-class Code(val id: String, val hash: String, val note: String, val created: Instant, val maxPeers: Long, val maxBytes: Long) {
+class Code(val id: String, val hash: String, val note: String, val created: Instant, var maxPeers: Long, var maxBytes: Long) {
     val peers = AtomicLong()
     val bytes = AtomicLong() // of all worlds, in memory or only on disk
     val worlds = HashMap<String, Long>() // size of the worlds that are not in memory, by topic hash, guarded by hub.mu
@@ -207,6 +207,7 @@ fun Hub.adminRoutes(router: Router) {
         val list = mu.withLock { codes.values.sortedBy { it.created }.map { codeInfo(it) } }
         reply(r, 200, Obj().list("codes", list).bytes())
     })
+    spaceRoutes(router, ::admin)
     router.handle("DELETE /admin/codes/{id}", admin { r ->
         try {
             removeCode(r.params.getValue("id"))

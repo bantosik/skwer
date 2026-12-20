@@ -1,0 +1,28 @@
+// Signs Skwer tickets in a game's own backend (Node 22 or newer, no dependencies).
+//
+// Make a key pair once with `skwer keys`. Register its public half on your space
+// (POST /admin/spaces with "keys": ["<public>"]) and keep the private half in your backend's secrets.
+// Then answer the client's ticket function, for example:
+//
+//   app.post("/api/skwer-ticket", requireLogin, (req, res) => {
+//     const { topic, player } = req.body; // what join() passes to access.ticket
+//     if (!mayPlay(req.user, topic)) return res.sendStatus(403);
+//     res.send(signTicket(process.env.SKWER_TICKET_KEY, { space: "sp_...", host: "engine.example", topic, player }));
+//   });
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
+
+const b64 = (b) => Buffer.from(b).toString("base64url");
+
+/**
+ * A ticket: a JWT signed with Ed25519.
+ * space: the space id. host: the engine's host, as players connect to it. topic: one topic, or a start ending in *.
+ * player: bind the ticket to this player id (from the client); leave it out only for a ticket anyone may use.
+ * role: "play" or "watch". ttl: seconds, default 15 minutes.
+ */
+export function signTicket(privateKey, { space, host, topic, player, role = "play", ttl = 900 }) {
+  const key = createPrivateKey({ key: Buffer.from(privateKey, "base64url"), format: "der", type: "pkcs8" });
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { sp: space, top: topic, role, ...(player && { sub: player }), aud: host, iat: now, exp: now + ttl, jti: b64(randomBytes(8)) };
+  const input = b64(JSON.stringify({ alg: "EdDSA", typ: "JWT" })) + "." + b64(JSON.stringify(claims));
+  return input + "." + b64(sign(null, Buffer.from(input), key));
+}

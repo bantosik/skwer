@@ -10,7 +10,7 @@ The server answers WebSocket pings and sends one every 5 s. It drops a socket th
 ```text
 S  {"t":"challenge","nonce":"9f..."}
 C  {"t":"hello","v":1,"topic":"my-topic","host":"localhost:8080","pub":"...","sig":"..."}
-S  {"t":"welcome","you":"1a2b3c4d5e6f","player":"p_...","resume":"...","resumed":false,"full":true,
+S  {"t":"welcome","you":"1a2b3c4d5e6f","player":"p_...","role":"play","resume":"...","resumed":false,"full":true,
     "seq":12,"ack":0,"now":1797400000000,"tick":66,"peers":[{"id":"...","player":"..."}],"state":[CHANGE, ...]}
 ```
 
@@ -19,6 +19,19 @@ S  {"t":"welcome","you":"1a2b3c4d5e6f","player":"p_...","resume":"...","resumed"
 - `pub`, `sig`: raw Ed25519 public key and signature, base64url without padding. Signed text: `skwer-v1`, the nonce,
   `host` and the topic, joined with `\n`. `host` must equal the host the server believes it has, see `--host`.
 - `guest`: any secret of 16 to 128 characters. The player id is derived from its hash.
+
+On a closed server, a topic under a space's prefix also needs `ticket`: a JWT signed with Ed25519 (`alg` `EdDSA`) by a key
+of the space or by the server. Claims: `sp` space id, `top` the topic or a start ending in `*`, `role` (`play` or `watch`),
+`sub` the player id from this hello (optional), `aud` the server's host, `exp` in seconds. It is checked only here, so a
+ticket that expires during play ends nothing. Get one from the game's backend, or with `POST /tickets` and an access code:
+
+```text
+C  POST /tickets  {"invite":"k3v9...","topic":"town/home","pub":"..."}     (or "guest":"..." instead of "pub")
+S  200 {"ticket":"eyJ...","exp":1797400900,"role":"play","topic":"town/home"}
+S  4xx {"error":"...","code":"bad_invite"}   codes: bad_invite, invite_expired, invite_used_up, wrong_topic, banned, origin, rate, bad_topic, bad_request
+```
+
+`welcome` then has `role`. A `watch` client may read and ping; every change gets the reason `role` and its events are dropped.
 
 A returning client adds `resume` from the last `welcome`, and `since`, the last `seq` it received in a `welcome` or `tick`.
 If the server still knows it (`--grace`), the answer has `resumed: true`, the same `you`, and only the changes after `since`.
@@ -58,11 +71,13 @@ Ignore a change whose `ver` is lower than the one you have.
 A client whose socket is busy gets no tick until it is free, and then the newest value of everything that changed.
 So it can miss intermediate values but never falls behind.
 
-Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`, `unknown_topic` (closed server, no valid code). A page from a forbidden origin does not get this far:
+Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`, `unknown_topic` (closed server, no valid code).
+For a space: `no_ticket`, `bad_ticket`, `ticket_expired` (worth one retry with a fresh ticket), `wrong_topic`, `banned`,
+`origin` (the space does not allow this page). A banned player's socket is closed with 1008 `banned`. A page from a forbidden origin does not get this far:
 it is refused with HTTP 403. Temporary ones, worth retrying: `topic_full`, `server_full`, `address_full`, `shutting_down`, `storage`.
 `address_full` (the address has `--ip-conns` connections open) comes instead of the `challenge`, right after the upgrade.
 
-Reasons in `res`: `owned`, `reserved`, `conflict`, `too_big`, `full`, `quota`, `rate`, `bad_key`, `bad_value`, `bad_message`.
+Reasons in `res`: `role`, `owned`, `reserved`, `conflict`, `too_big`, `full`, `quota`, `rate`, `bad_key`, `bad_value`, `bad_message`.
 
 A `cas` is checked for `conflict` before `owned`.
 

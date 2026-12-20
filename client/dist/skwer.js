@@ -122,6 +122,22 @@ function guestSecret() {
         return (memoryGuest ||= randomText(32));
     }
 }
+/** "p_" or "g_" and the first 12 bytes of a SHA-256, as the server makes player ids. */
+async function playerId(prefix, b) {
+    return prefix + b64(new Uint8Array(await crypto.subtle.digest("SHA-256", b)).slice(0, 12));
+}
+/** Seconds until a JWT's exp, or 0 if it has none that can be read. */
+function ticketLife(t) {
+    try {
+        const p = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+        return typeof p.exp === "number" ? p.exp - Date.now() / 1000 : 0;
+    }
+    catch {
+        return 0;
+    }
+}
+class Refused extends Error {
+}
 // ---- address ----
 function parse(address) {
     const m = /^(?:(wss?|https?):\/\/)?([^/]+)\/(.+)$/.exec(address);
@@ -141,6 +157,7 @@ class WorldImpl {
     opts;
     id = "";
     player = "";
+    role = "";
     status = "connecting";
     topic;
     ready;
@@ -157,6 +174,8 @@ class WorldImpl {
     n = 0;
     seq = 0;
     resume = "";
+    ticket = "";
+    ticketAgain = false;
     tickMs = 66;
     offset = 0;
     bestRtt = Infinity;
@@ -498,8 +517,56 @@ class WorldImpl {
         }
         if (!signed)
             m.guest = guestSecret();
+        if (this.opts.access) {
+            try {
+                m.ticket = await this.getTicket(m);
+            }
+            catch (e) {
+                if (ws !== this.ws)
+                    return;
+                if (e instanceof Refused)
+                    return this.refused(e.message);
+                ws.close(); // the server or the backend cannot be reached now: try again later
+                return this.lost(ws);
+            }
+        }
         if (ws === this.ws)
             this.raw(m);
+    }
+    /** A ticket that is valid for at least another 30 seconds, from the cache, an invite or the game's backend. */
+    async getTicket(hello) {
+        if (this.ticket && ticketLife(this.ticket) > 30)
+            return this.ticket;
+        const a = this.opts.access;
+        let t;
+        if ("invite" in a) {
+            const url = this.url.replace(/^ws/, "http").replace(/\/ws$/, "/tickets");
+            // text/plain needs no CORS preflight; the server reads JSON either way
+            const r = await fetch(url, { method: "POST", headers: { "content-type": "text/plain" },
+                body: JSON.stringify({ invite: a.invite, topic: this.topic, ...(hello.pub ? { pub: hello.pub } : { guest: hello.guest }) }) });
+            const b = await r.json().catch(() => ({}));
+            if (r.status === 429 || r.status >= 500 || !r.ok && !b.code)
+                throw new Error("try again");
+            if (!r.ok)
+                throw new Refused(`${b.code}: ${b.error}`);
+            t = b.ticket;
+        }
+        else {
+            const player = hello.pub
+                ? await playerId("p_", Uint8Array.from(atob(hello.pub.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))
+                : await playerId("g_", new TextEncoder().encode(hello.guest));
+            t = await a.ticket({ topic: this.topic, host: this.host, player });
+        }
+        if (typeof t !== "string" || !t)
+            throw new Refused("no_ticket: the ticket function gave no ticket");
+        return (this.ticket = t);
+    }
+    refused(why) {
+        this.closed = true;
+        this.ws?.close(1000);
+        this.setStatus("offline");
+        console.error(`skwer: refused: ${why}`);
+        this.fail(new Error(`skwer: ${why}`));
     }
     receive(m, ws) {
         const touched = new Set();
@@ -560,10 +627,12 @@ class WorldImpl {
             case "err":
                 if (["server_full", "topic_full", "address_full", "shutting_down", "storage"].includes(m.code) && this.id)
                     return; // keep retrying
-                this.closed = true;
-                this.setStatus("offline");
-                console.error(`skwer: refused: ${m.code}: ${m.msg}`);
-                this.fail(new Error(`skwer: ${m.code}: ${m.msg}`));
+                if (m.code === "ticket_expired" && this.opts.access && !this.ticketAgain) { // clocks differ: get a fresh one once
+                    this.ticket = "";
+                    this.ticketAgain = true;
+                    return;
+                }
+                this.refused(`${m.code}: ${m.msg}`);
                 return;
         }
         for (const k of touched)
@@ -594,6 +663,8 @@ class WorldImpl {
             this.offset = m.now - performance.now(); // a first guess, the ping below corrects it
         this.id = m.you;
         this.player = m.player;
+        this.role = m.role ?? "play";
+        this.ticketAgain = false;
         if (m.full) {
             for (const k of [...this.base.keys(), ...this.view.keys()])
                 touched.add(k);

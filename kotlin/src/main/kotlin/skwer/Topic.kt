@@ -25,10 +25,10 @@ class InMsg(
     val t: String = "", val n: ULong = 0u, val k: String = "", val p: ByteArray? = null, val value: ByteArray? = null,
     val ver: ULong = 0u, val life: String = "", val type: String = "", val data: ByteArray? = null, val to: String = "",
     val c: Double = 0.0, val v: Long = 0, val topic: String = "", val host: String = "", val pub: String = "",
-    val sig: String = "", val guest: String = "", val resume: String = "", val since: ULong = 0u,
+    val sig: String = "", val guest: String = "", val resume: String = "", val since: ULong = 0u, val ticket: String = "",
 ) {
     companion object {
-        private val names = listOf("t", "n", "k", "p", "val", "ver", "life", "type", "data", "to", "c", "v", "topic", "host", "pub", "sig", "guest", "resume", "since")
+        private val names = listOf("t", "n", "k", "p", "val", "ver", "life", "type", "data", "to", "c", "v", "topic", "host", "pub", "sig", "guest", "resume", "since", "ticket")
 
         /** Reads one message as Go fills the struct; any field of the wrong type makes it invalid. */
         fun parse(raw: ByteArray): InMsg {
@@ -39,7 +39,7 @@ class InMsg(
                 t = s("t"), n = Json.ulong(f["n"], "n") ?: 0u, k = s("k"), p = f["p"], value = f["val"],
                 ver = Json.ulong(f["ver"], "ver") ?: 0u, life = s("life"), type = s("type"), data = f["data"], to = s("to"),
                 c = Json.double(f["c"], "c") ?: 0.0, v = Json.long(f["v"], "v") ?: 0, topic = s("topic"), host = s("host"),
-                pub = s("pub"), sig = s("sig"), guest = s("guest"), resume = s("resume"), since = Json.ulong(f["since"], "since") ?: 0u,
+                pub = s("pub"), sig = s("sig"), guest = s("guest"), resume = s("resume"), since = Json.ulong(f["since"], "since") ?: 0u, ticket = s("ticket"),
             )
         }
     }
@@ -118,7 +118,7 @@ class Entity(
     fun change(k: String) = Change(k, value, owner, ver, at)
 }
 
-class Session(val id: String, val player: String, val resume: String, var tokens: Double, var refill: Long) {
+class Session(val id: String, val player: String, val resume: String, var tokens: Double, var refill: Long, var role: String = "play") {
     var cl: Client? = null // null while the connection is down
     var gone = 0L
     var ack: ULong = 0u
@@ -272,7 +272,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
     }
 
     /** Joins a socket to the world, as a new session or as a returning one. Returns the session or an error code. */
-    fun attach(cl: Client, player: String, resume: String, since: ULong): Pair<Session?, String> {
+    fun attach(cl: Client, player: String, resume: String, since: ULong, role: String = "play"): Pair<Session?, String> {
         if (closing) return null to "shutting_down"
         val back = if (resume == "") null else sessions.values.lastOrNull { it.resume == resume && it.player == player }
         val full = back == null
@@ -291,16 +291,29 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
             sessions[s.id] = s
         }
         s.cl = cl
+        s.role = role
         s.dirty.clear()
         val state = ArrayList<ByteArray>()
         for ((k, e) in ents) if (full || e.ver > since) state.add(e.change(k).json())
         if (!full) for (d in tomb.values) if (d.ver > since) state.add(d.json())
         val peers = sessions.filterKeys { it != s.id }.map { (id, x) -> Obj().s("id", id).s("player", x.player).bytes() }
         cl.push(
-            Obj().s("t", "welcome").s("you", s.id).s("player", player).s("resume", s.resume).b("resumed", !full).b("full", full)
+            Obj().s("t", "welcome").s("you", s.id).s("player", player).s("role", s.role).s("resume", s.resume).b("resumed", !full).b("full", full)
                 .u("seq", seq).u("ack", s.ack).n("now", nowMs()).n("tick", cfg.tick / Config.MS).list("peers", peers).list("state", state).bytes(),
         )
         return s to ""
+    }
+
+    /** Sends a removed player away. Their next hello is refused. */
+    fun kick(player: String) {
+        for ((id, s) in sessions.entries.toList()) {
+            if (s.player != player) continue
+            s.cl?.let {
+                it.dead.set(true)
+                it.ws.close(1008, "banned")
+            }
+            leave(id)
+        }
     }
 
     /** Called when the socket is gone. clean means the client said goodbye. */
@@ -332,6 +345,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
                 return
             }
             "send" -> {
+                if (s.role == "watch") return
                 if (!s.allow(cfg.rateMsgs) || (m.data?.size ?: 0) > cfg.maxValue || m.type == "" || m.type.toByteArray().size > 64) return
                 val x = Obj().s("t", "ev").s("type", m.type)
                 if (m.data != null && m.data.isNotEmpty()) x.raw("data", m.data)
@@ -360,6 +374,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
     }
 
     private fun apply(s: Session, m: InMsg): String {
+        if (s.role == "watch") return "role"
         if (!keyRe.matches(m.k)) return "bad_key"
         val mine = "player/" + s.id
         if (m.k.startsWith("player/") && m.k != mine) return "reserved"
@@ -541,6 +556,8 @@ class Hub(val cfg: Config) {
     val mu = ReentrantLock()
     val topics = HashMap<String, Topic>()
     val codes = HashMap<String, Code>() // by hash
+    val spaces = LinkedHashMap<String, Space>() // by id
+    lateinit var serverKey: ServerKey
     private var closed = false // stopping
     val conns = AtomicLong()
     val lost = AtomicLong() // worlds that could not be written before the server stopped
@@ -560,20 +577,33 @@ class Hub(val cfg: Config) {
         perAddress.computeIfPresent(from) { _, n -> if (n <= 1) null else n - 1 }
     }
 
-    class Got(val topic: Topic?, val code: String = "", val msg: String = "")
+    class Got(val topic: Topic?, val code: String = "", val msg: String = "", val role: String = "play")
 
     private fun refusal(code: String, msg: String) = Got(null, code, msg)
 
     /** Returns the running topic and holds a reference until release. */
-    fun get(name: String): Got {
+    fun get(name: String, ticket: String = "", player: String = "", origin: String = "", host: String = ""): Got {
         val hash = topicHash(name)
         mu.withLock {
             if (closed) return refusal("shutting_down", "the server is stopping")
             var c: Code? = null
             var dir = cfg.data
+            var role = "play"
             if (cfg.closed) {
-                c = codeOf(name) ?: return refusal("unknown_topic", "this world does not exist: the code is wrong or was removed")
-                dir = codeDir(c)
+                val sp = spaceOf(name)
+                if (sp != null) {
+                    val a = try {
+                        admit(sp, name, ticket, player, origin, host)
+                    } catch (e: BadTicket) {
+                        return refusal(e.code, e.message!!)
+                    }
+                    c = a.budget
+                    dir = a.dir
+                    role = a.role
+                } else {
+                    c = codeOf(name) ?: return refusal("unknown_topic", "this world does not exist: the code is wrong or was removed")
+                    dir = codeDir(c)
+                }
             }
             var t = topics[hash]
             if (t == null) {
@@ -593,7 +623,7 @@ class Hub(val cfg: Config) {
                 Thread.ofVirtual().name("topic-" + hash.take(8)).start(t::run)
             }
             t.refs++
-            return Got(t)
+            return Got(t, role = role)
         }
     }
 

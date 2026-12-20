@@ -119,7 +119,7 @@ test("API.md covers the whole public API and nothing else", () => {
 test("PROTOCOL.md names every message, code and reason", () => {
   const p = docs["PROTOCOL.md"], need = new Set();
   for (const m of server.matchAll(/^ *((?:"[a-z]+"(?:, )?)+) ->/gm)) for (const x of m[1].matchAll(/"([a-z]+)"/g)) need.add(x[1]);
-  for (const c of ["serve", "version", "config-docs"]) need.delete(c);
+  for (const c of ["serve", "version", "config-docs", "keys"]) need.delete(c);
   for (const re of [/\.s\("t", "(\w+)"\)/g, /(?:errMsg|peerMsg)\("(\w+)"/g, /(?:refuse|refusal)\("(\w+)"/g, /return (?:null to )?"([a-z]+_?[a-z]+)"/g, /errCode = "(\w+)"/g]) for (const m of server.matchAll(re)) need.add(m[1]);
   assert.ok(need.size > 25, "extraction still works: " + need.size);
   for (const x of need) assert.ok(p.includes("`" + x + "`"), `"${x}" is not in PROTOCOL.md`);

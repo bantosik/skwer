@@ -41,6 +41,21 @@ export interface Rejection {
 export interface JoinOptions {
   /** "auto" uses a key pair when the browser allows it, "guest" never does. Default: "auto". */
   identity?: "auto" | "guest";
+  /**
+   * How to get into a topic of a space on a closed server. Leave it out for open topics.
+   * `invite`: an access code the player typed; it is swapped for a ticket at the server, never put in an address.
+   * `ticket`: a function that asks your own backend for a ticket, called again when the last one runs out.
+   */
+  access?: { invite: string } | { ticket: (req: TicketRequest) => string | Promise<string> };
+}
+
+/** What your backend needs to sign a ticket for this player. */
+export interface TicketRequest {
+  readonly topic: string;
+  /** The server's host, the ticket's `aud`. */
+  readonly host: string;
+  /** The player id the ticket's `sub` should name, as the server will see it. */
+  readonly player: string;
 }
 
 export type Unsubscribe = () => void;
@@ -64,6 +79,8 @@ export interface World {
   /** Durable id of this browser profile. Empty until `ready`. */
   readonly player: string;
   readonly topic: string;
+  /** "play", or "watch" for a ticket that may only look. Empty until `ready`. */
+  readonly role: string;
   readonly status: Status;
   /** Resolves when the whole world has arrived for the first time. Rejects if the server refuses us. */
   readonly ready: Promise<void>;
@@ -221,6 +238,21 @@ function guestSecret(): string {
   }
 }
 
+/** "p_" or "g_" and the first 12 bytes of a SHA-256, as the server makes player ids. */
+async function playerId(prefix: string, b: Uint8Array): Promise<string> {
+  return prefix + b64(new Uint8Array(await crypto.subtle.digest("SHA-256", b as BufferSource)).slice(0, 12));
+}
+
+/** Seconds until a JWT's exp, or 0 if it has none that can be read. */
+function ticketLife(t: string): number {
+  try {
+    const p = JSON.parse(atob(t.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")));
+    return typeof p.exp === "number" ? p.exp - Date.now() / 1000 : 0;
+  } catch { return 0; }
+}
+
+class Refused extends Error {}
+
 // ---- address ----
 
 function parse(address: string): { ws: string; host: string; topic: string } {
@@ -241,6 +273,7 @@ function parse(address: string): { ws: string; host: string; topic: string } {
 class WorldImpl implements World {
   id = "";
   player = "";
+  role = "";
   status: Status = "connecting";
   readonly topic: string;
   readonly ready: Promise<void>;
@@ -258,6 +291,8 @@ class WorldImpl implements World {
   private n = 0;
   private seq = 0;
   private resume = "";
+  private ticket = "";
+  private ticketAgain = false;
   private tickMs = 66;
   private offset = 0;
   private bestRtt = Infinity;
@@ -545,7 +580,49 @@ class WorldImpl implements World {
       } catch { keyPair = undefined; } // no Ed25519 here: continue as guest
     }
     if (!signed) m.guest = guestSecret();
+    if (this.opts.access) {
+      try {
+        m.ticket = await this.getTicket(m);
+      } catch (e) {
+        if (ws !== this.ws) return;
+        if (e instanceof Refused) return this.refused(e.message);
+        ws.close(); // the server or the backend cannot be reached now: try again later
+        return this.lost(ws);
+      }
+    }
     if (ws === this.ws) this.raw(m);
+  }
+
+  /** A ticket that is valid for at least another 30 seconds, from the cache, an invite or the game's backend. */
+  private async getTicket(hello: { pub?: string; guest?: string }): Promise<string> {
+    if (this.ticket && ticketLife(this.ticket) > 30) return this.ticket;
+    const a = this.opts.access!;
+    let t: string;
+    if ("invite" in a) {
+      const url = this.url.replace(/^ws/, "http").replace(/\/ws$/, "/tickets");
+      // text/plain needs no CORS preflight; the server reads JSON either way
+      const r = await fetch(url, { method: "POST", headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ invite: a.invite, topic: this.topic, ...(hello.pub ? { pub: hello.pub } : { guest: hello.guest }) }) });
+      const b = await r.json().catch(() => ({}));
+      if (r.status === 429 || r.status >= 500 || !r.ok && !b.code) throw new Error("try again");
+      if (!r.ok) throw new Refused(`${b.code}: ${b.error}`);
+      t = b.ticket;
+    } else {
+      const player = hello.pub
+        ? await playerId("p_", Uint8Array.from(atob(hello.pub.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))
+        : await playerId("g_", new TextEncoder().encode(hello.guest));
+      t = await a.ticket({ topic: this.topic, host: this.host, player });
+    }
+    if (typeof t !== "string" || !t) throw new Refused("no_ticket: the ticket function gave no ticket");
+    return (this.ticket = t);
+  }
+
+  private refused(why: string) {
+    this.closed = true;
+    this.ws?.close(1000);
+    this.setStatus("offline");
+    console.error(`skwer: refused: ${why}`);
+    this.fail(new Error(`skwer: ${why}`));
   }
 
   private receive(m: any, ws: WebSocket) {
@@ -594,10 +671,12 @@ class WorldImpl implements World {
         return;
       case "err":
         if (["server_full", "topic_full", "address_full", "shutting_down", "storage"].includes(m.code) && this.id) return; // keep retrying
-        this.closed = true;
-        this.setStatus("offline");
-        console.error(`skwer: refused: ${m.code}: ${m.msg}`);
-        this.fail(new Error(`skwer: ${m.code}: ${m.msg}`));
+        if (m.code === "ticket_expired" && this.opts.access && !this.ticketAgain) { // clocks differ: get a fresh one once
+          this.ticket = "";
+          this.ticketAgain = true;
+          return;
+        }
+        this.refused(`${m.code}: ${m.msg}`);
         return;
     }
     for (const k of touched) this.refresh(k);
@@ -623,7 +702,7 @@ class WorldImpl implements World {
     this.seq = m.seq; this.resume = m.resume; this.tickMs = m.tick; this.tries = 0;
     this.bestRtt = Infinity;
     if (first) this.offset = m.now - performance.now(); // a first guess, the ping below corrects it
-    this.id = m.you; this.player = m.player;
+    this.id = m.you; this.player = m.player; this.role = m.role ?? "play"; this.ticketAgain = false;
     if (m.full) {
       for (const k of [...this.base.keys(), ...this.view.keys()]) touched.add(k);
       this.base.clear();

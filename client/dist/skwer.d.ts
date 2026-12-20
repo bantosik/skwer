@@ -34,6 +34,24 @@ export interface Rejection {
 export interface JoinOptions {
     /** "auto" uses a key pair when the browser allows it, "guest" never does. Default: "auto". */
     identity?: "auto" | "guest";
+    /**
+     * How to get into a topic of a space on a closed server. Leave it out for open topics.
+     * `invite`: an access code the player typed; it is swapped for a ticket at the server, never put in an address.
+     * `ticket`: a function that asks your own backend for a ticket, called again when the last one runs out.
+     */
+    access?: {
+        invite: string;
+    } | {
+        ticket: (req: TicketRequest) => string | Promise<string>;
+    };
+}
+/** What your backend needs to sign a ticket for this player. */
+export interface TicketRequest {
+    readonly topic: string;
+    /** The server's host, the ticket's `aud`. */
+    readonly host: string;
+    /** The player id the ticket's `sub` should name, as the server will see it. */
+    readonly player: string;
 }
 export type Unsubscribe = () => void;
 export interface Me {
@@ -55,6 +73,8 @@ export interface World {
     /** Durable id of this browser profile. Empty until `ready`. */
     readonly player: string;
     readonly topic: string;
+    /** "play", or "watch" for a ticket that may only look. Empty until `ready`. */
+    readonly role: string;
     readonly status: Status;
     /** Resolves when the whole world has arrived for the first time. Rejects if the server refuses us. */
     readonly ready: Promise<void>;

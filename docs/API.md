@@ -29,6 +29,21 @@ The topic has 1 to 128 characters from `A-Z a-z 0-9 . _ / -`. It is created when
 | Option | Default | Meaning |
 |---|---|---|
 | `identity` | `"auto"` | `"auto"` signs in with a key pair kept in the browser. `"guest"` uses a random secret instead. Browsers allow key pairs only on `https` and `localhost`; elsewhere `"auto"` falls back to guest. |
+| `access` | none | For a topic of a space on a closed server, see "Spaces" in [CONFIG.md](CONFIG.md). `{ invite: code }` swaps an access code the player typed for a ticket at the server. `{ ticket: fn }` calls `fn({ topic, host, player })` and expects a ticket your own backend signed; it is called again when the last ticket has less than 30 s left. Leave it out for open topics. |
+
+The access code and the ticket travel only in request bodies and the WebSocket, never in an address. A refused code
+rejects `ready` with its reason, such as `bad_invite`, `invite_used_up`, `wrong_topic` or `no_ticket`.
+
+```js browser
+import { join, gameTopic } from "./skwer.js";
+const [nameField, codeField] = document.querySelectorAll("input");
+// static game: the player typed the world name and an access code into the start form
+const w = join(`engine.example/${gameTopic("town", nameField.value)}`, { access: { invite: codeField.value } });
+// game with a backend: it decides who may play and signs the ticket (examples/sign-ticket.mjs)
+const v = join("engine.example/chess/game-1", {
+  access: { ticket: async (req) => (await fetch("/api/skwer-ticket", { method: "POST", body: JSON.stringify(req) })).text() },
+});
+```
 
 ### `gameTopic(game, name?)`
 
@@ -95,6 +110,11 @@ await w.update(key, (old) => ({ visits: (old?.visits ?? 0) + 1 }));
 w.get(key)?.value; // => { "visits": 1 }
 w.leave();
 ```
+
+### `w.role`
+
+`"play"`, or `"watch"` when the ticket or open topic only lets this client look: then every change is rejected with
+`role` and events are not sent. Empty until `ready`.
 
 ### `w.topic`
 
@@ -252,7 +272,8 @@ Reasons the server gives in `reject`, and in the errors of `claim` and `update`:
 | `reserved` | `player/...` of another person. |
 | `too_big` | Larger than `--max-value`. |
 | `full` | The topic has `--max-entities` entities. |
-| `quota` | Closed server: the worlds of this code have used up their space. Making things smaller or deleting them still works. |
+| `quota` | Closed server: the worlds of this code or space have used up their space. Making things smaller or deleting them still works. |
+| `role` | This client may only watch. |
 | `rate` | More than `--rate` messages per second. |
 | `bad_key`, `bad_value`, `bad_message` | Malformed message. The client checks this first, so it means a bug in a custom client. |
 | `conflict` | Changed meanwhile. Only on the wire: `update` retries by itself. |

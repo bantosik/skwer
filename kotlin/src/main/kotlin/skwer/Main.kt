@@ -27,7 +27,7 @@ private fun rawUrl(s: String): ByteArray? = if ('=' in s) null else runCatching 
 // The fixed start of an X.509 Ed25519 public key; the raw 32 bytes follow.
 private val ed25519Prefix = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00)
 
-private fun ed25519Verify(pub: ByteArray, msg: ByteArray, sig: ByteArray): Boolean = try {
+fun ed25519Verify(pub: ByteArray, msg: ByteArray, sig: ByteArray): Boolean = try {
     val key = KeyFactory.getInstance("Ed25519").generatePublic(X509EncodedKeySpec(ed25519Prefix + pub))
     Signature.getInstance("Ed25519").run {
         initVerify(key)
@@ -102,13 +102,13 @@ private fun Hub.session(r: Request, ws: WsConn) {
     val host = cfg.host.ifEmpty { r.host }
     val (player, why) = identify(hello, nonce, host)
     if (why != "") return refuse("auth", why)
-    val got = get(hello.topic)
+    val got = get(hello.topic, hello.ticket, player, r.header("Origin") ?: "", host)
     val t = got.topic ?: return refuse(got.code, got.msg)
     try {
         val cl = Client(ws)
         val writer = Thread.ofVirtual().start(cl::writer)
         try {
-            joined(t, cl, player, hello, ws, ::refuse)
+            joined(t, cl, player, got.role, hello, ws, ::refuse)
         } finally {
             writer.interrupt()
         }
@@ -117,9 +117,9 @@ private fun Hub.session(r: Request, ws: WsConn) {
     }
 }
 
-private fun joined(t: Topic, cl: Client, player: String, hello: InMsg, ws: WsConn, refuse: (String, String) -> Unit) {
+private fun joined(t: Topic, cl: Client, player: String, role: String, hello: InMsg, ws: WsConn, refuse: (String, String) -> Unit) {
     val joined = java.util.concurrent.CompletableFuture<Pair<Session?, String>>()
-    t.inbox.put { joined.complete(t.attach(cl, player, hello.resume, hello.since)) }
+    t.inbox.put { joined.complete(t.attach(cl, player, hello.resume, hello.since, role)) }
     val (s, e) = joined.get()
     if (s == null) return refuse(e, "cannot join this topic now")
     var clean = false
@@ -170,7 +170,10 @@ fun Hub.router(): Router {
         r.send(200, "application/json", Obj().n("clients", conns.get()).b("closed", cfg.closed).b("ok", true)
             .b("saves", cfg.data != "").n("topics", n.toLong()).s("version", VERSION).bytes(), "Access-Control-Allow-Origin" to "*")
     }
-    if (cfg.closed) adminRoutes(mux)
+    if (cfg.closed) {
+        adminRoutes(mux)
+        ticketRoutes(mux)
+    }
     return mux
 }
 
@@ -205,8 +208,12 @@ fun serve(args: List<String>): Int {
     val h = Hub(cfg)
     try {
         h.loadCodes()
+        h.loadSpaces()
+        h.serverKey = h.loadServerKey()
+    } catch (e: ConfigError) {
+        throw e
     } catch (e: Exception) {
-        throw ConfigError("cannot load codes: " + describe(e))
+        throw ConfigError("cannot load codes and spaces: " + describe(e))
     }
     val ln = listen(cfg.addr)
     val mux = h.router()
@@ -258,8 +265,9 @@ fun main(args: Array<String>) {
         }
         "config-docs" -> print(configTable())
         "version" -> println(VERSION)
+        "keys" -> printKeys()
         else -> {
-            System.err.println("usage: skwer serve [flags]   (skwer serve -h lists them)\n       skwer version")
+            System.err.println("usage: skwer serve [flags]   (skwer serve -h lists them)\n       skwer version\n       skwer keys    (a key pair for signing tickets)")
             exitProcess(2)
         }
     }
