@@ -148,7 +148,7 @@ fun asObject(v: ByteArray): Map<String, ByteArray>? {
 }
 
 /** A topic is an actor: everything below inbox is touched only by its own thread. */
-class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
+class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?) {
     val inbox = ArrayBlockingQueue<() -> Unit>(256)
     val done = CountDownLatch(1) // counted down when run() has ended
     var refs = 0 // open sockets, guarded by hub.mu
@@ -163,8 +163,8 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
     private var nextSave = 0L
     private var saving: CompletableFuture<Throwable?>? = null // a write is running and will report here
     private var closing = false
-    var discard = false // the code was removed, so do not save
-    var size = 0L // what this world counts for its code
+    var discard = false // the space was removed, so do not save
+    var size = 0L // what this world counts for its space
     private var charged = false // WORLD_COST is part of size
 
     fun closeAll() {
@@ -211,7 +211,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
             if (refs > 0 || inbox.isNotEmpty()) return false
             if (unsaved) hub.lost.incrementAndGet()
             hub.topics.remove(hash)
-            if (code != null && size > 0) code.worlds[hash] = size
+            if (budget != null && size > 0) budget.worlds[hash] = size
             return true
         }
     }
@@ -282,8 +282,8 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
             s = back
         } else {
             if (sessions.size >= cfg.maxPeers) return null to "topic_full"
-            if (code != null && code.peers.incrementAndGet() > code.maxPeers) {
-                code.peers.decrementAndGet()
+            if (budget != null && budget.peers.incrementAndGet() > budget.maxPeers) {
+                budget.peers.decrementAndGet()
                 return null to "topic_full"
             }
             s = Session(randHex(6), player, randHex(16), 2.0 * cfg.rateMsgs, System.nanoTime())
@@ -326,7 +326,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
 
     private fun leave(id: String) {
         sessions.remove(id) ?: return
-        code?.peers?.decrementAndGet()
+        budget?.peers?.decrementAndGet()
         for ((k, e) in ents.entries.toList()) {
             if (e.sess == id) remove(k)
             else if (e.owner == id) {
@@ -438,17 +438,17 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val code: Code?) {
         return ""
     }
 
-    // ---- budget of a code ----
+    // ---- budget of a space ----
 
     /** Books a change of size and reports whether it fits. Shrinking always does. */
     private fun charge(delta0: Long, persistent: Boolean): Boolean {
-        if (code == null) return true
+        if (budget == null) return true
         var delta = delta0
         val first = persistent && !charged
         if (first) delta += WORLD_COST
-        val n = code.bytes.addAndGet(delta)
-        if (delta > 0 && n > code.maxBytes) {
-            code.bytes.addAndGet(-delta)
+        val n = budget.bytes.addAndGet(delta)
+        if (delta > 0 && n > budget.maxBytes) {
+            budget.bytes.addAndGet(-delta)
             return false
         }
         size += delta
@@ -550,12 +550,11 @@ fun writeFile(path: Path, b: ByteArray) {
     }
 }
 
-// ---- the hub: all topics and codes ----
+// ---- the hub: all topics and spaces ----
 
 class Hub(val cfg: Config) {
     val mu = ReentrantLock()
     val topics = HashMap<String, Topic>()
-    val codes = HashMap<String, Code>() // by hash
     val spaces = LinkedHashMap<String, Space>() // by id
     lateinit var serverKey: ServerKey
     private var closed = false // stopping
@@ -586,7 +585,7 @@ class Hub(val cfg: Config) {
         val hash = topicHash(name)
         mu.withLock {
             if (closed) return refusal("shutting_down", "the server is stopping")
-            var c: Code? = null
+            var c: Budget? = null
             var dir = cfg.data
             var role = "play"
             if (cfg.closed) {
@@ -601,10 +600,7 @@ class Hub(val cfg: Config) {
                     c = a.budget
                     dir = a.dir
                     role = a.role
-                } else {
-                    c = codeOf(name) ?: return refusal("unknown_topic", "this world does not exist: the code is wrong or was removed")
-                    dir = codeDir(c)
-                }
+                } else return refusal("unknown_topic", "no space owns this topic")
             }
             var t = topics[hash]
             if (t == null) {

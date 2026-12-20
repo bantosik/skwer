@@ -6,7 +6,7 @@ package skwer
 // and says who may enter. Entering takes a ticket: a short-lived JWT signed with Ed25519 (alg EdDSA) that names
 // the topic, the role and usually the player. A game's own backend signs tickets with a key registered on the
 // space, or a player redeems an invite code at POST /tickets and this server signs one. A space can also leave
-// some topics open to everyone. Neither tickets nor invite codes ever go in a page address.
+// some topics open to everyone. Neither tickets nor access codes ever go in a page address.
 
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -65,7 +65,7 @@ class Invite(
 class Space(
     val id: String, var note: String, val prefix: String, val created: Instant,
     var keys: List<String>, var open: List<OpenRule>, var origins: List<String>,
-    val budget: Code, // its limits and what its worlds use
+    val budget: Budget, // its limits and what its worlds use
 ) {
     val bans = LinkedHashSet<String>()
     val invites = LinkedHashMap<String, Invite>() // by id
@@ -166,7 +166,7 @@ fun readTicket(token: String, keys: List<ByteArray>): Ticket {
 
 // ---- the hub's side ----
 
-class Admit(val budget: Code, val dir: String, val role: String)
+class Admit(val budget: Budget, val dir: String, val role: String)
 
 fun Hub.spaceOf(topic: String): Space? = spaces.values.firstOrNull { topic.startsWith(it.prefix) }
 
@@ -187,7 +187,7 @@ fun Hub.admit(sp: Space, topic: String, ticket: String, player: String, origin: 
         if (t.role !in ROLES) throw BadTicket("bad_ticket", "unknown role ${goQuote(t.role)}")
         t.role
     }
-    return Admit(sp.budget, codeDir(sp.budget), role)
+    return Admit(sp.budget, spaceDir(sp.budget), role)
 }
 
 // ---- storage ----
@@ -233,7 +233,7 @@ fun Hub.loadSpaces() {
         val x = Json.fields(raw, listOf("id", "note", "prefix", "created", "maxPeers", "maxBytes", "keys", "open", "origins", "bans", "invites"))
         val id = Json.str(x["id"], "id") ?: ""
         val created = time(Json.str(x["created"], "created")) ?: Instant.EPOCH
-        val budget = Code(id, "", "", created, Json.long(x["maxPeers"], "maxPeers") ?: cfg.codePeers, Json.long(x["maxBytes"], "maxBytes") ?: cfg.codeBytes)
+        val budget = Budget(id, Json.long(x["maxPeers"], "maxPeers") ?: cfg.spacePeers, Json.long(x["maxBytes"], "maxBytes") ?: cfg.spaceBytes)
         val sp = Space(id, Json.str(x["note"], "note") ?: "", Json.str(x["prefix"], "prefix") ?: "", created,
             strList(x["keys"], "keys"), openRules(x["open"]), strList(x["origins"], "origins"), budget)
         sp.bans.addAll(strList(x["bans"], "bans"))
@@ -255,8 +255,8 @@ fun Hub.loadSpaces() {
 }
 
 /** Counts the saved worlds of a budget, which are on disk but not in memory. */
-fun Hub.countWorlds(c: Code) {
-    val files = File(codeDir(c)).listFiles() ?: emptyArray()
+fun Hub.countWorlds(c: Budget) {
+    val files = File(spaceDir(c)).listFiles() ?: emptyArray()
     for (file in files) {
         if (!file.name.endsWith(".json")) continue // left over from an interrupted write
         val size = file.length() + WORLD_COST
@@ -423,7 +423,7 @@ private fun checkRules(rules: List<OpenRule>, sp: Space) {
 
 fun Hub.spaceInfo(sp: Space): ByteArray {
     val c = sp.budget
-    val n = c.worlds.size + topics.values.count { it.code === c }
+    val n = c.worlds.size + topics.values.count { it.budget === c }
     return Obj().s("id", sp.id).s("note", sp.note).s("prefix", sp.prefix).s("created", formatTime(sp.created))
         .n("peers", c.peers.get()).n("maxPeers", c.maxPeers).n("bytes", c.bytes.get()).n("maxBytes", c.maxBytes).n("worlds", n.toLong())
         .raw("keys", strings(sp.keys)).list("open", sp.open.map { it.json() }).raw("origins", strings(sp.origins))
@@ -432,7 +432,7 @@ fun Hub.spaceInfo(sp: Space): ByteArray {
 
 /** Sends the players away from every world of a space, or only one player. */
 fun Hub.kick(sp: Space, player: String?, discard: Boolean) {
-    val open = mu.withLock { topics.values.filter { it.code === sp.budget } }
+    val open = mu.withLock { topics.values.filter { it.budget === sp.budget } }
     for (t in open) {
         val f = { if (player == null) { t.discard = discard; t.closeAll() } else t.kick(player) }
         while (!t.inbox.offer(f, 10, TimeUnit.MILLISECONDS) && t.done.count > 0) Unit
@@ -476,22 +476,22 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
             if (!prefixRe.matches(prefix)) throw Bad("prefix must be lower-case names ending in /, for example town/")
             val note = Json.str(f["note"], "note") ?: ""
             if (note.toByteArray().size > 200) throw Bad("note at most 200 bytes")
-            val maxPeers = Json.long(f["maxPeers"], "maxPeers") ?: cfg.codePeers
-            val maxBytes = Json.long(f["maxBytes"], "maxBytes") ?: cfg.codeBytes
+            val maxPeers = Json.long(f["maxPeers"], "maxPeers") ?: cfg.spacePeers
+            val maxBytes = Json.long(f["maxBytes"], "maxBytes") ?: cfg.spaceBytes
             if (maxPeers < 1 || maxBytes < 1) throw Bad("maxPeers and maxBytes must be at least 1")
             val keys = strList(f["keys"], "keys").also(::checkKeys)
             val origins = strList(f["origins"], "origins").also(::checkOrigins)
             val now = Instant.now().truncatedTo(ChronoUnit.MILLIS)
             val id = "sp_" + randHex(6)
-            val sp = Space(id, note, prefix, now, keys, emptyList(), origins, Code(id, "", "", now, maxPeers, maxBytes))
+            val sp = Space(id, note, prefix, now, keys, emptyList(), origins, Budget(id, maxPeers, maxBytes))
             sp.open = openRules(f["open"]).also { checkRules(it, sp) }
             mu.withLock {
                 spaces.values.firstOrNull { it.prefix.startsWith(prefix) || prefix.startsWith(it.prefix) }?.let {
                     throw Bad("prefix overlaps ${it.prefix} of space ${it.id}")
                 }
-                if (cfg.data != "") mkdirs(codeDir(sp.budget))
+                if (cfg.data != "") mkdirs(spaceDir(sp.budget))
                 spaces[id] = sp
-                change(r, { spaces.remove(id); File(codeDir(sp.budget)).delete() }) { reply(r, 201, spaceInfo(sp)) }
+                change(r, { spaces.remove(id); File(spaceDir(sp.budget)).delete() }) { reply(r, 201, spaceInfo(sp)) }
             }
         } catch (e: Bad) {
             fail(r, 400, "bad_request", e.message!!)
@@ -549,7 +549,7 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
             }
             kick(sp, null, discard = true)
             if (cfg.data != "") {
-                val dir = File(codeDir(sp.budget))
+                val dir = File(spaceDir(sp.budget))
                 if (dir.exists() && !dir.deleteRecursively()) return@withSpace fail(r, 500, "storage", "cannot delete ${dir.path}")
             }
             r.respond(204, emptyList(), ByteArray(0))

@@ -272,7 +272,7 @@ Reasons the server gives in `reject`, and in the errors of `claim` and `update`:
 | `reserved` | `player/...` of another person. |
 | `too_big` | Larger than `--max-value`. |
 | `full` | The topic has `--max-entities` entities. |
-| `quota` | Closed server: the worlds of this code or space have used up their space. Making things smaller or deleting them still works. |
+| `quota` | Closed server: the worlds of this space have used up its storage. Making things smaller or deleting them still works. |
 | `role` | This client may only watch. |
 | `rate` | More than `--rate` messages per second. |
 | `bad_key`, `bad_value`, `bad_message` | Malformed message. The client checks this first, so it means a bug in a custom client. |

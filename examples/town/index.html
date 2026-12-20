@@ -102,7 +102,7 @@ renderer.render(scene, camera);
 // Ask first, then play. The town never goes in the page address: from there it reaches history, bookmarks and logs.
 const $ = (id) => document.getElementById(id);
 const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
-if (closed) { $("create").hidden = true; $("access").hidden = false; $("ask").textContent = "Enter the town name, or an old town code"; } // a closed server makes no towns for players
+if (closed) { $("create").hidden = true; $("access").hidden = false; $("ask").textContent = "Enter the town name and your access code"; } // a closed server makes no towns for players
 // An access code is swapped for a short ticket at the server; it never becomes part of the world name.
 const access = (code) => (code.trim() ? { access: { invite: code.trim() } } : {});
 const topicOf = (name) => {

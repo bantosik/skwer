@@ -94,7 +94,7 @@ Ignore a change whose `ver` is lower than the one you have.
 A client whose socket is busy gets no tick until it is free, and then the newest value of everything that changed.
 So it can miss intermediate values but never falls behind.
 
-Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`, `unknown_topic` (closed server, no valid code).
+Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`, `unknown_topic` (closed server, no space owns the topic).
 For a space: `no_ticket`, `bad_ticket`, `ticket_expired` (worth one retry with a fresh ticket), `wrong_topic`, `banned`,
 `origin` (the space does not allow this page). A banned player's socket is closed with 1008 `banned`. A page from a forbidden origin does not get this far:
 it is refused with HTTP 403. Temporary ones, worth retrying: `topic_full`, `server_full`, `address_full`, `shutting_down`, `storage`.

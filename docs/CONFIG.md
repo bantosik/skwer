@@ -17,9 +17,7 @@ Durations look like `500ms`, `10s`, `1h`.
 |---|---|---|---|
 | `--addr` | `SKWER_ADDR` | `:8080` | Address to listen on. |
 | `--admin-token` | `SKWER_ADMIN_TOKEN` | `""` | Secret for the admin API, at least 16 characters. Prefer the environment variable: flags are visible to other programs. |
-| `--closed` | `SKWER_CLOSED` | `false` | Only open topics that end in a code made through the admin API, or topics of a space with a ticket. Needs --admin-token. |
-| `--code-bytes` | `SKWER_CODE_BYTES` | `5242880` | Size of all worlds of a code together, in bytes, unless the code says otherwise. |
-| `--code-peers` | `SKWER_CODE_PEERS` | `20` | Clients per code, over all its worlds, unless the code says otherwise. |
+| `--closed` | `SKWER_CLOSED` | `false` | Only open topics of a space made through the admin API, with a ticket or an open rule of the space. Needs --admin-token. |
 | `--data` | `SKWER_DATA` | `./data` | Directory for saved worlds, one file per topic. Empty string keeps everything in memory only. |
 | `--grace` | `SKWER_GRACE` | `10s` | How long a dropped client keeps its id, claims and session entities. A clean leave has no grace. |
 | `--host` | `SKWER_HOST` | `""` | Public host name (with port if not 443/80) that clients connect to. Set it when a reverse proxy changes the Host header. Empty uses the Host header. |
@@ -32,6 +30,8 @@ Durations look like `500ms`, `10s`, `1h`.
 | `--proxies` | `SKWER_PROXIES` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | Comma-separated addresses or networks of your reverse proxies. For a connection from one of them, the client's address is read from X-Forwarded-For. Empty trusts nobody. |
 | `--rate` | `SKWER_RATE` | `200` | Messages per second accepted from one client. Short bursts of twice as many are fine. |
 | `--save` | `SKWER_SAVE` | `5s` | How often changed worlds are written to disk. A crash can lose up to this much. |
+| `--space-bytes` | `SKWER_SPACE_BYTES` | `5242880` | Size of all worlds of a space together, in bytes, unless the space says otherwise. |
+| `--space-peers` | `SKWER_SPACE_PEERS` | `20` | Clients per space, over all its worlds, unless the space says otherwise. |
 | `--tick` | `SKWER_TICK` | `66ms` | How often changes are sent to clients. It is also the default send interval of the client. |
 | `--ticket-ttl` | `SKWER_TICKET_TTL` | `15m0s` | How long a ticket made from an access code stays valid. It is checked when a client joins, not while it plays. |
 <!-- end -->
@@ -42,8 +42,9 @@ Durations look like `500ms`, `10s`, `1h`.
 |---|---|
 | `/ws` | The protocol |
 | `/skwer.js`, `/skwer.d.ts` | Client and its types, to download into your game. Any page may also import them. |
-| `/llms.txt`, `/docs/API.md`, `/docs/PROTOCOL.md`, `/docs/CONFIG.md` | This documentation |
-| `/admin/codes` | Only with `--closed`, see below |
+| `/llms.txt`, `/docs/API.md`, `/docs/PROTOCOL.md`, `/docs/CONFIG.md`, `/docs/CONCEPTS.md` | This documentation |
+| `/admin/spaces` | Admin API, only with `--closed`, see below |
+| `/tickets` | Swaps an access code for a ticket, only with `--closed` |
 | `/examples/` | Example games |
 | `/health` | `{"ok":true,"closed","version","saves","topics","clients"}`. `saves` is false with `--data ""`. Does not name topics. |
 
@@ -61,10 +62,9 @@ Run one process per data directory. Two processes do not share topics.
 
 ## Closed server
 
-By default anyone can open any topic. With `--closed` a topic has to end in a code that you made, such as
-`town/k3v9hq2mwx7tcp4r8bza`. Whoever has the code can play, without an account. One code works in every game: `town/CODE` and
-`coins/CODE` are two worlds. Players type the code into the game's start form; it never goes in a page address, see rule 14
-in [llms.txt](llms.txt).
+By default anyone can open any topic, and the topic is the only key. A server for strangers runs with `--closed`: then
+a topic opens only if it belongs to a space the operator made, and only for players with a ticket or under an open rule
+of that space. The next section explains spaces.
 
 ```sh
 export SKWER_ADMIN_TOKEN=$(openssl rand -hex 32)
@@ -72,26 +72,7 @@ skwer serve --closed
 ```
 
 The admin API takes the token in a header. Use it from your own machine or from a backend, never from a page.
-
-```sh
-curl -H "Authorization: Bearer $SKWER_ADMIN_TOKEN" -d '{"note":"user 17"}' http://localhost:8080/admin/codes
-curl -H "Authorization: Bearer $SKWER_ADMIN_TOKEN" http://localhost:8080/admin/codes
-curl -H "Authorization: Bearer $SKWER_ADMIN_TOKEN" -X DELETE http://localhost:8080/admin/codes/ID
-```
-
-| Call | Does |
-|---|---|
-| `POST /admin/codes` | Makes a code. Optional JSON: `note` (up to 200 bytes), `maxPeers`, `maxBytes`. Answers 201 with `id`, the `code` and its limits. **The code is shown only here**, the server keeps just its hash. |
-| `GET /admin/codes` | `{"codes":[...]}` with `id`, `note`, `created`, `maxPeers`, `maxBytes`, and what is used now: `peers`, `bytes`, `worlds`. |
-| `DELETE /admin/codes/ID` | Sends everyone away and **deletes all worlds of the code for good**. Answers 204. |
-
-Errors are JSON with `error`: 400 for a bad request, 401 without the right token, 404 for an unknown id.
-
-All worlds of a code share its limits. `maxPeers` counts connections, also dropped ones within `--grace`. `maxBytes` counts keys
-and values, and 4096 bytes for each world; players themselves are free, so people can still move when the space is used up.
-
-Codes are in `codes.json` in `--data`, their worlds in `codes/ID/`. Back them up together. Worlds from before the server was
-closed stay on disk, but nobody can open them.
+Worlds saved before the server was closed stay on disk, but nobody can open them.
 
 ## Spaces and tickets
 
@@ -110,13 +91,15 @@ topics, worlds and players: [CONCEPTS.md](CONCEPTS.md).
 | Ticket | A pass for one player into one topic (or topics starting with a prefix), valid for minutes. |
 | Access code | A secret the operator gives to people. The game page swaps it for a ticket. |
 
-**How it fits together.** With codes (previous section), a topic such as `town/k3v9...` is name and password at once.
-In a space the topic is only a name, such as `town/bartek-world`, safe to show and share. To join it, the game page needs
+**How it fits together.** On an open server a topic is name and password at once: whoever knows it gets in. In a space
+the topic is only a name, such as `town/bartek-world`, safe to show and share. To join it, the game page needs
 a ticket. The Skwer server checks the ticket when the player joins: its signature, its topic, its player, its expiry.
 The space also holds the limits (players, storage) that all its worlds share.
 
-On a closed Skwer server, a topic that starts with a space's prefix follows only that space's rules. Every other topic
-still needs a code, so codes and spaces work side by side.
+On a closed Skwer server every topic must start with the prefix of a space; any other topic is refused with
+`unknown_topic`. All worlds of a space share its limits: `maxPeers` counts connections, also dropped ones within
+`--grace`; `maxBytes` counts keys and values, and 4096 bytes for each world. Players' own entities are free, so people
+can still move when the space is full.
 
 ### Step 1. The operator makes a space
 
@@ -232,7 +215,7 @@ different players: the same player coming back does not use it up. `POST /ticket
 minute.
 
 **Backups.** The Skwer server keeps spaces and access-code hashes in `spaces.json` in `--data`, the worlds of a space in
-`codes/ID/`, and the key it signs tickets with in `ticket-key`. Back up all three together, and protect `ticket-key` like
+`spaces/ID/`, and the key it signs tickets with in `ticket-key`. Back up all three together, and protect `ticket-key` like
 `SKWER_ADMIN_TOKEN`.
 
 ## Running in a container
@@ -260,8 +243,8 @@ docker run -d --name skwer -p 8080:8080 -v skwer-data:/data --env-file skwer.env
 - **Health.** The image checks `/health` every 30 s, `docker ps` shows the result. Watch the log for `SAVE FAILED`.
 - **Data.** A named volume, as above, needs nothing. A folder of the host must belong to user 10001 first:
   `sudo chown 10001 /srv/skwer`, then `-v /srv/skwer:/data`. Files are written with access for that user only.
-- **Backup.** Files are replaced whole, so copying while it runs gives whole worlds. A code made during the copy may be in
-  `codes.json` without its folder, or the other way round, which is harmless.
+- **Backup.** Files are replaced whole, so copying while it runs gives whole worlds. A space made during the copy may be in
+  `spaces.json` without its folder, or the other way round, which is harmless.
   `docker run --rm -v skwer-data:/data -v "$PWD":/backup alpine tar czf /backup/skwer.tgz -C /data .`
 - **Memory.** Java takes up to 75% of the container's memory limit, so set one, for example `docker run --memory 512m ...`.
   An idle server uses about 60 MB; how much more a world needs depends on its size.
@@ -341,6 +324,6 @@ Start the server on the computer, find its LAN address, for example `192.168.1.2
 - One address can hold `--ip-conns` connections. Behind a proxy that only works if `--proxies` names it and it sends
   `X-Forwarded-For`, see [Connections per address](#connections-per-address). There is no limit on how fast an address
   connects.
-- Use HTTPS. Without it, codes and the admin token can be read on the way.
+- Use HTTPS. Without it, access codes, tickets and the admin token can be read on the way.
 - `--origins` stops other web pages from using your server. It does not stop programs, which can send any origin.
 - Everyone in a topic can change or delete everything that is not owned.

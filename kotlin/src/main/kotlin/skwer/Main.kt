@@ -208,13 +208,12 @@ fun serve(args: List<String>): Int {
     if (cfg.data != "") mkdirs(cfg.data)
     val h = Hub(cfg)
     try {
-        h.loadCodes()
         h.loadSpaces()
         h.serverKey = h.loadServerKey()
     } catch (e: ConfigError) {
         throw e
     } catch (e: Exception) {
-        throw ConfigError("cannot load codes and spaces: " + describe(e))
+        throw ConfigError("cannot load spaces: " + describe(e))
     }
     val ln = listen(cfg.addr)
     val mux = h.router()

@@ -63,29 +63,23 @@ test("coins: start screen creates a secret world, joins by code or name, and exp
   quiet(a, b, c); w.leave();
 });
 
-test("coins on a closed server: no create button, a wrong code is explained, the right one opens", async () => {
+test("every example on a closed server asks for the world name and an access code", async () => {
   const token = "test-token-0123456789", s = await startServer(["--closed"], { env: { SKWER_ADMIN_TOKEN: token } });
-  const { code } = await (await fetch(s.http + "/admin/codes", { method: "POST", headers: { authorization: "Bearer " + token } })).json();
-  const p = await page(br, s.http + "/examples/coins/after.html");
-  await p.waitForSelector("#create", { state: "hidden" });
-  for (let i = 0; i < 2; i++) { // the same wrong code twice gives an answer twice
-    await p.fill("#name", "wrong"); await p.click("text=Join");
-    await p.waitForFunction(() => document.getElementById("problem").textContent.includes("does not exist"));
-    if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + "/closed.png" });
-    await p.evaluate(() => (document.getElementById("problem").textContent = ""));
-  }
-  await p.fill("#name", code); await p.click("text=Join");
-  await p.waitForSelector("#game:not([hidden])");
-  noHash(p); assert.ok(await p.locator("#share").isHidden(), "a closed code is not shown on screen");
-  await p.context().close();
-  for (const [ex, game] of [["cursors.html", "#game:not([hidden])"], ["town/index.html", "#start[hidden]"], ["tictactoe.html", "#game:not([hidden])"]]) { // the other examples ask the same way
+  const api = async (path, body) => (await fetch(s.http + "/admin/spaces" + path, { method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(body) })).json();
+  for (const [ex, prefix, game] of [["coins/after.html", "coins/", "#game:not([hidden])"], ["cursors.html", "cursors/", "#game:not([hidden])"],
+    ["town/index.html", "town/", "#start[hidden]"], ["tictactoe.html", "tictactoe/", "#game:not([hidden])"]]) {
+    const sp = await api("", { prefix }), { code } = await api(`/${sp.id}/invites`, { topic: prefix + "*" });
     const q = await page(br, s.http + "/examples/" + ex);
     await q.waitForSelector("#create", { state: "hidden" });
-    await q.fill("#name", "wrong"); await q.click("text=Join");
-    await q.waitForFunction(() => document.getElementById("problem").textContent.includes("does not exist"));
-    await q.fill("#name", code); await q.click("text=Join");
+    for (let i = 0; i < 2; i++) { // the same wrong code twice gives an answer twice
+      await q.fill("#name", "home"); await q.fill("#access", "wrong"); await q.click("text=Join");
+      await q.waitForFunction(() => document.getElementById("problem").textContent.includes("does not open it"));
+      if (process.env.SHOTS && ex.startsWith("coins")) await q.screenshot({ path: process.env.SHOTS + "/closed.png" });
+      await q.evaluate(() => (document.getElementById("problem").textContent = ""));
+    }
+    await q.fill("#access", code); await q.click("text=Join");
     await q.waitForSelector(game, { state: "attached" });
-    noHash(q);
+    noHash(q); assert.ok(!q.url().includes(code));
     await q.context().close();
   }
   await s.stop();

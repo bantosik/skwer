@@ -22,7 +22,7 @@
   // 0. Ask first, then play. The world never goes in the page address: from there it reaches history, bookmarks and logs.
   const $ = (id) => document.getElementById(id);
   const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
-  if (closed) { $("create").hidden = true; $("access").hidden = false; $("ask").textContent = "Enter the world name, or an old world code"; } // a closed server makes no worlds for players
+  if (closed) { $("create").hidden = true; $("access").hidden = false; $("ask").textContent = "Enter the world name and your access code"; } // a closed server makes no worlds for players
   // An access code is swapped for a short ticket at the server; it never becomes part of the world name.
   const access = (code) => (code.trim() ? { access: { invite: code.trim() } } : {});
   const topicOf = (name) => {

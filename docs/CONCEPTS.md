@@ -13,18 +13,14 @@ Skwer server (one process, one --data directory)
 │
 ├── open topics                        (server without --closed: anyone opens any topic)
 │
-├── code  k3v9…                        (closed server, the old way)
-│     ├── topic town/k3v9…   ──► world
-│     └── topic coins/k3v9…  ──► world
-│
-└── space sp_3f9a… prefix "town/"      (closed server, the new way)
+└── space sp_3f9a… prefix "town/"      (server with --closed: only topics of spaces open)
       ├── keys, open rules, access codes, bans, limits
       ├── topic town/bartek-world  ──► world ──► entities ◄── connections ◄── players
       └── topic town/lobby/main    ──► world
 ```
 
 A **topic** names a **world**. A world holds **entities**. **Players** look at a world through **connections**.
-On a closed server, a topic belongs either to a **code** or to a **space**, and that decides who may open it.
+On a closed server every topic belongs to a **space**, and the space decides who may open it.
 
 ## The terms
 
@@ -40,8 +36,7 @@ On a closed server, a topic belongs either to a **code** or to a **space**, and 
 | Entity | One JSON value under a key, such as `house/1`, with an optional owner. | Any connection that may write | Until deleted, or until its creator leaves if `life: "session"` |
 | Player | A durable identity: one browser profile, or one program with its own key. Id `p_...` or `g_...`. | The player's own browser | As long as the browser keeps its key |
 | Connection | One WebSocket of one player into one world. Id `w.id`. Two tabs are two connections of one player. | `join` | Until it leaves, or `--grace` after it drops |
-| Code | Closed server, old way: a secret that is the last part of a topic and opens it. | Operator | Until deleted |
-| Space | Closed server, new way: owns every topic that starts with its prefix, and decides who may open them. | Operator | Until deleted |
+| Space | Closed server: owns every topic that starts with its prefix, and decides who may open them. | Operator | Until deleted |
 | Ticket | A signed pass for one player into one topic (or a prefix), for minutes. | The Skwer server or a game backend | Minutes |
 | Access code | A secret the operator hands to people. A game page swaps it for a ticket. | Operator | Until deleted, used up or expired |
 | Role | What a connection may do in a world: `play` (read and write) or `watch` (read only). | Ticket or open rule | One connection |
@@ -59,10 +54,9 @@ What the topic means depends on where it lives:
 | Where | The topic is | Whoever knows the topic |
 |---|---|---|
 | Open server | Name and key at once | Can read and change the world |
-| Topic of a code | Name and key at once (the code is part of it) | Can read and change the world |
-| Topic of a space | Only a name | Still needs a ticket or an open rule |
+| Closed server, topic of a space | Only a name | Still needs a ticket or an open rule |
 
-That is the reason for spaces: with the first two, a world name cannot be shown, linked or listed without giving away
+That is the reason for spaces: on an open server a world name cannot be shown, linked or listed without giving away
 access. In a space it can.
 
 Topics of different games meet only if their names collide. `gameTopic("town", name)` puts the game's name in front,
@@ -110,17 +104,15 @@ backend.
 After a short drop (within `--grace`) the connection resumes with the same id and keeps all of that; after a longer one
 it gets a new id and loses it.
 
-**Role.** Decided when the connection joins, from its ticket or an open rule. On an open server, and for topics of a
-code, every connection has the role `play`.
+**Role.** Decided when the connection joins, from its ticket or an open rule. On an open server every connection has
+the role `play`.
 
 ## Access on a closed server
 
-A closed server (`--closed`) answers one question at every join: may this player open this topic? It looks for the
-answer in this order:
+A closed server (`--closed`) answers one question at every join: may this player open this topic?
 
-1. Does the topic start with the prefix of a space? Then only that space decides (below).
-2. Otherwise, does the topic end in a code? Then whoever names it may play.
-3. Otherwise the join is refused with `unknown_topic`.
+1. Does the topic start with the prefix of a space? Then that space decides (below).
+2. Otherwise the join is refused with `unknown_topic`.
 
 A space decides like this:
 
@@ -157,8 +149,7 @@ Every world belongs to exactly one budget, and all worlds of a budget share it:
 
 | Budget | Holds |
 |---|---|
-| A code | `maxPeers` (connections over all its worlds) and `maxBytes` (stored data over all its worlds) |
-| A space | The same two, set by the operator per space |
+| A space | `maxPeers` (connections over all its worlds) and `maxBytes` (stored data over all its worlds), set by the operator |
 | Open server | No shared budget; only the per-world and per-connection limits |
 
 Per-world and per-connection limits apply everywhere: connections per world (`--max-peers`), entities per world
@@ -184,4 +175,3 @@ stays in their browser; the private key of a game backend stays in that backend.
 - A `host` role that may send others away or lock a world.
 - Limits per space for worlds open at once and for messages per second, against one space slowing down another.
 - Several Skwer servers behind one name: a space would then live on exactly one of them.
-- Whether codes should become spaces of their own once nobody uses them, and then be removed.
