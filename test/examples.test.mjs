@@ -30,9 +30,11 @@ test("coins: a coin goes to one player, both see the same coins", async () => {
   for (let i = 0; i < 5; i++) w.set(`coin/${i}`, { x: 320, y: 60 + i * 80 === 220 ? 230 : 60 + i * 80 });
   const total = () => w.list("player/*").reduce((s, p) => s + (p.value.score ?? 0), 0);
   for (const p of [a, b]) await p.keyboard.down("ArrowUp");
-  await until(() => total() >= 2, "collected"); await sleep(400);
-  const taken = w.list("coin/*").reduce((s, c) => s + c.value.n, 0);
-  assert.equal(total(), taken, "every collected coin counted exactly once");
+  await until(() => total() >= 2, "collected");
+  for (const p of [a, b]) await p.keyboard.up("ArrowUp");
+  await sleep(400);
+  const taken = () => w.list("coin/*").reduce((s, c) => s + c.value.n, 0);
+  await until(() => total() === taken(), "every collected coin counted exactly once"); // a score follows its coin a moment later
   quiet(a, b); w.leave();
 });
 
