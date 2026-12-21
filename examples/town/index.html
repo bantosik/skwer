@@ -14,6 +14,7 @@
   #start h1, #start p { margin: 0 } #start div { display: flex; gap: 8px; max-width: 320px }
   #start input, #start button { font: inherit; padding: 12px; min-width: 0; border: 0; border-radius: 8px } #start input { flex: 1 }
   #start button { background: #FF6B2C; color: #10261D; cursor: pointer }
+  #start a { color: #FF6B2C }
   #ride { position: absolute; right: 0; bottom: 76px; white-space: nowrap; width: auto; padding: 0 20px; background: #FF6B2C; color: #10261D; font-size: 18px }
 </style>
 <form id="start">
@@ -22,6 +23,7 @@
   <label for="name" id="ask">or enter a town name or code</label>
   <div><input id="name" required autocomplete="off" autocapitalize="off"><button>Join</button></div>
   <input id="access" type="password" placeholder="Access code" autocomplete="off" aria-label="Access code" hidden>
+  <p id="who" hidden></p>
   <p id="problem" role="alert"></p>
 </form>
 <div id="hint">WASD or arrows. E takes or leaves a car.<br><small id="net">connecting</small><br><small id="share">Town code: <b id="code"></b></small></div>
@@ -102,9 +104,34 @@ renderer.render(scene, camera);
 // Ask first, then play. The town never goes in the page address: from there it reaches history, bookmarks and logs.
 const $ = (id) => document.getElementById(id);
 const { closed } = await fetch("/health").then((r) => r.json()).catch(() => ({}));
-if (closed) { $("create").hidden = true; $("access").hidden = false; $("ask").textContent = "Enter the town name and your access code"; } // a closed server makes no towns for players
+// A host may offer a player login next to the engine (skwer.cloud does): GET /auth/me answers who is logged in,
+// or 401 with where to log in; POST /auth/ticket gives a logged-in player a ticket. Without it: access codes.
+const login = closed ? await fetch("/auth/me").then(async (r) => (r.status === 200 || r.status === 401 ? { status: r.status, ...(await r.json()) } : null)).catch(() => null) : null;
+// Logged-in players all meet in one town, town/demo: no name to type, no code.
+const DEMO = "town/demo";
+if (closed && login?.status === 200) {
+  $("who").hidden = false;
+  $("who").textContent = `Playing as ${login.email}`;
+  $("create").textContent = "Enter the demo town";
+  $("ask").hidden = $("name").parentElement.hidden = true;
+} else if (closed) { // a closed server makes no towns for players without a login
+  $("create").hidden = true; $("access").hidden = false; $("ask").textContent = "Enter the town name and your access code";
+  if (login?.login) { // the host has a login: offer it, it comes back here afterwards
+    const a = Object.assign(document.createElement("a"), { textContent: "Log in to play without a code" });
+    a.href = `${login.login}?next=${encodeURIComponent(location.origin + location.pathname)}`;
+    $("who").hidden = false; $("who").append(a);
+  }
+}
+let failed = null; // why the login gave no ticket, for the start form
+// The login's ticket: the browser sends its login cookie along, the page never sees it.
+const loginTicket = async (req) => {
+  const r = await fetch("/auth/ticket", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+  if (r.ok) return r.text();
+  failed?.(r.status === 401 ? "Your login has ended. Log in again." : r.status === 403 ? "This account may not play here." : "This town is not open to logged-in players.");
+  throw new Error(`no ticket (${r.status})`);
+};
 // An access code is swapped for a short ticket at the server; it never becomes part of the world name.
-const access = (code) => (code.trim() ? { access: { invite: code.trim() } } : {});
+const access = (code) => (login?.status === 200 ? { access: { ticket: loginTicket } } : code.trim() ? { access: { invite: code.trim() } } : {});
 const topicOf = (name) => {
   try { return gameTopic("town", name); }
   catch { $("problem").textContent = "Use letters or digits, not too many."; }
@@ -116,15 +143,16 @@ const w = await new Promise((done) => {
     busy = true;
     $("problem").textContent = "Connecting…";
     const t = join(`${location.host}/${topic}`, access($("access").value));
-    const ok = await t.ready.then(() => true, (e) => { // refused: say why and ask again
-      $("problem").textContent = /no_ticket/.test(e.message) ? "This needs an access code." : /invite|wrong_topic|banned/.test(e.message) ? "This access code does not open it." : e.message.includes("unknown_topic") ? "This town does not exist. Check the code."
+    const refused = new Promise((stop) => (failed = stop)); // the login said no: the library would keep asking, so stop here
+    const ok = await Promise.race([t.ready.then(() => true), refused.then((why) => { throw Object.assign(new Error(why), { login: true }); })]).catch((e) => { // refused: say why and ask again
+      $("problem").textContent = e.login ? e.message : /no_ticket/.test(e.message) ? "This needs an access code." : /invite|wrong_topic|banned/.test(e.message) ? "This access code does not open it." : e.message.includes("unknown_topic") ? "This town does not exist. Check the code."
         : "Cannot join this town now, it may be full. Try again later.";
       t.leave();
     });
     busy = false;
     if (ok) done(t);
   };
-  $("create").onclick = () => enter(topicOf());
+  $("create").onclick = () => enter(login?.status === 200 ? DEMO : topicOf());
   $("start").onsubmit = (e) => { e.preventDefault(); enter(topicOf($("name").value)); };
 });
 $("start").hidden = true;
