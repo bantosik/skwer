@@ -13,6 +13,8 @@ class Config {
     var adminToken = ""
     var spacePeers = 20L
     var spaceBytes = 5L shl 20
+    var playerPeers = 5L
+    var playerBytes = 1L shl 20
     var ticketTtl = 15 * 60 * SEC
     var tick = 66 * MS
     var grace = 10 * SEC
@@ -48,6 +50,8 @@ private val FLAGS = listOf(
     Flag("admin-token", Kind.STRING, "Secret for the admin API, at least 16 characters. Prefer the environment variable: flags are visible to other programs.", { it.adminToken }) { c, v -> c.adminToken = v },
     Flag("space-peers", Kind.INT, "Clients per space, over all its worlds, unless the space says otherwise.", { it.spacePeers }) { c, v -> c.spacePeers = parseInt(v) },
     Flag("space-bytes", Kind.INT, "Size of all worlds of a space together, in bytes, unless the space says otherwise.", { it.spaceBytes }) { c, v -> c.spaceBytes = parseInt(v) },
+    Flag("player-peers", Kind.INT, "Connections of one player in a space, over all its worlds, unless the space says otherwise. A player is the account in the ticket, or else the browser's key.", { it.playerPeers }) { c, v -> c.playerPeers = parseInt(v) },
+    Flag("player-bytes", Kind.INT, "What one player may store in a space, over all its worlds, in bytes, unless the space says otherwise.", { it.playerBytes }) { c, v -> c.playerBytes = parseInt(v) },
     Flag("ticket-ttl", Kind.DURATION, "How long a ticket made from an access code stays valid. It is checked when a client joins, not while it plays.", { it.ticketTtl }) { c, v -> c.ticketTtl = parseDuration(v) },
     Flag("tick", Kind.DURATION, "How often changes are sent to clients. It is also the default send interval of the client.", { it.tick }) { c, v -> c.tick = parseDuration(v) },
     Flag("grace", Kind.DURATION, "How long a dropped client keeps its id, claims and session entities. A clean leave has no grace.", { it.grace }) { c, v -> c.grace = parseDuration(v) },
@@ -222,6 +226,7 @@ fun loadConfig(args: List<String>, env: Map<String, String> = System.getenv()): 
     if (!c.closed && c.adminToken.isNotEmpty()) throw ConfigError("admin-token is set but the server is open to everyone; add --closed")
     c.proxyNets = parseNets(c.proxies)
     // Larger than any message or file can be, so the numbers can be Ints from here on.
+    if (c.playerPeers < 1 || c.playerBytes < 1) throw ConfigError("player-peers and player-bytes must be at least 1")
     if (c.maxValue > 64L shl 20) throw ConfigError("max-value must be at most ${64 shl 20}")
     return c
 }

@@ -647,7 +647,7 @@ class WorldImpl {
                 this.clock(m.now, performance.now() - m.c);
                 return;
             case "err":
-                if (["server_full", "topic_full", "address_full", "shutting_down", "storage"].includes(m.code) && this.id)
+                if (["server_full", "topic_full", "player_full", "address_full", "shutting_down", "storage"].includes(m.code) && this.id)
                     return; // keep retrying
                 // Clocks differ, or the key that signed our old ticket was replaced: get a fresh one once.
                 if ((m.code === "ticket_expired" || m.code === "bad_ticket" && this.ticketReused) && this.opts.access && !this.ticketAgain) {

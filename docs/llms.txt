@@ -230,7 +230,7 @@ app.post("/api/skwer-ticket", requireLogin, express.json({ type: "*/*" }), (req,
   const { topic, host, player } = req.body;
   // A ticket for "chess/*" would open every game, so never sign a * that came from a page.
   if (!topic.startsWith("chess/") || topic.includes("*") || !mayPlay(req.user, topic)) return res.sendStatus(403); // your rules
-  res.type("text").send(signTicket(process.env.SKWER_TICKET_KEY, { space: "sp_...", host, topic, player }));
+  res.type("text").send(signTicket(process.env.SKWER_TICKET_KEY, { space: "sp_...", host, topic, player, account: req.user.id }));
 });
 ```
 

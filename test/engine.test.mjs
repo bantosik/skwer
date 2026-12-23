@@ -582,6 +582,84 @@ test("spaces: bans are answered, and hold, while players join and leave", async 
   on = false; await Promise.all(churn); await s.stop();
 });
 
+/** A space whose tickets name an account: alice and mallory each come with any number of browsers. */
+async function accountSpace(body = {}, o = {}) {
+  const { signTicket } = await import("../examples/sign-ticket.mjs");
+  const keys = JSON.parse(execFileSync(root + "bin/skwer", ["keys"], { encoding: "utf8" }));
+  const s = await spaceServer([], o), sp = await s.api("POST", "", { prefix: "town/", keys: [keys.public], ...body });
+  const as = (account) => ({ access: { ticket: async (r) => signTicket(keys.private, { space: sp.id, host: r.host, topic: r.topic, player: r.player, account }) } });
+  return { s, sp, as };
+}
+
+test("spaces: one account cannot take all places, whatever browser it comes with", async () => {
+  const { s, sp, as } = await accountSpace({ maxPeers: 4, playerPeers: 2 });
+  assert.equal(sp.playerPeers, 2);
+  const one = await enter("town/a", s.host, as("mallory"));
+  const two = await enter("town/b", s.host, { ...as("mallory"), identity: "guest" }); // another browser, another player id
+  assert.notEqual(one.player, two.player);
+  await assert.rejects(enter("town/c", s.host, as("mallory")), /player_full/);
+  await assert.rejects(enter("town/a", s.host, { ...as("mallory"), identity: "guest" }), /player_full/);
+  const alice = await enter("town/a", s.host, as("alice"));
+  one.leave(); await sleep(100);
+  const again = await enter("town/c", s.host, as("mallory")); // a place is free again
+  for (const w of [two, alice, again]) w.leave();
+  await s.stop();
+});
+
+test("spaces: one account cannot use up the storage of a space, also after a restart", async () => {
+  const data = tmp();
+  const { s, sp, as } = await accountSpace({ maxBytes: 100_000, playerBytes: 14_000 }, { data });
+  const m = await enter("town/a", s.host, as("mallory")), alice = await enter("town/b", s.host, as("alice"));
+  const no = [], hers = []; m.on("reject", (r) => no.push(r.reason)); alice.on("reject", (r) => hers.push(r.reason));
+  await m.update("junk/1", () => "x".repeat(5000));
+  await alice.update("house/1", () => "y".repeat(5000));
+  m.set("junk/2", "x".repeat(5000)); await until(() => no.length === 1, "refused"); assert.deepEqual(no, ["quota"]);
+  m.leave(); await sleep(300); // the world leaves memory, but still counts
+  const n = await enter("town/c", s.host, { ...as("mallory"), identity: "guest" }); n.on("reject", (r) => no.push(r.reason));
+  n.set("junk/3", "x".repeat(5000)); await until(() => no.length === 2, "refused in another world");
+  assert.deepEqual(hers, []);
+  // what others make smaller stays the writer's, and deleting gives it back
+  const x = await enter("town/a", s.host, as("alice")); await x.update("junk/1", () => "small"); x.delete("junk/1");
+  await until(() => !x.get("junk/1"), "deleted"); await sleep(100);
+  await n.update("junk/3", () => "x".repeat(5000));
+  for (const w of [alice, n, x]) w.leave(); await sleep(300); await s.stop();
+
+  const s2 = await spaceServer([], { data, port: s.port }); // same address, so the tickets fit
+  const before = (await s2.api("GET", "")).spaces.find((q) => q.id === sp.id);
+  assert.equal(before.playerBytes, 14_000);
+  const o = await enter("town/a", s2.host, as("mallory")); const late = []; o.on("reject", (r) => late.push(r.reason));
+  o.set("junk/4", "x".repeat(5000)); await until(() => late.length === 1, "refused after a restart"); assert.deepEqual(late, ["quota"]);
+  assert.equal((await s2.api("GET", "")).spaces.find((q) => q.id === sp.id).bytes, before.bytes, "counted the same on disk and in memory");
+  o.leave(); await s2.stop();
+});
+
+test("spaces: one player cannot use up the entities of a world", async () => {
+  const { s, as } = await accountSpace({ playerBytes: 4096 + 10 * 140 });
+  const m = await enter("town/a", s.host, as("mallory")), no = []; m.on("reject", (r) => no.push(r.reason));
+  for (let i = 0; i < 20; i++) m.set("k/" + i, 1);
+  await until(() => no.length > 5, "refused"); assert.ok(no.every((r) => r === "quota"));
+  m.leave(); await s.stop();
+});
+
+test("spaces: a ban follows the account into a new browser, and can name the account", async () => {
+  const { s, sp, as } = await accountSpace();
+  const a = await enter("town/a", s.host, as("mallory")), other = await enter("town/b", s.host, { ...as("mallory"), identity: "guest" });
+  const alice = await enter("town/a", s.host, as("alice")); // same browser key as a, another account
+  assert.equal((await s.api("POST", `/${sp.id}/bans`, { player: other.player })).status, 201);
+  await until(() => a.status === "offline" && other.status === "offline", "both browsers kicked");
+  assert.equal(alice.status, "live");
+  await assert.rejects(enter("town/a", s.host, as("mallory")), /banned/);
+  assert.deepEqual((await s.api("GET", "")).spaces[0].bans.sort(), ["@mallory", other.player].sort());
+  assert.equal((await s.api("POST", `/${sp.id}/bans`, { account: "alice" })).status, 201);
+  await until(() => alice.status === "offline", "kicked by account");
+  assert.equal((await s.api("DELETE", `/${sp.id}/bans/${encodeURIComponent("@mallory")}`)).status, 204);
+  (await enter("town/a", s.host, as("mallory"))).leave();
+  assert.equal((await s.api("POST", `/${sp.id}/bans`, {})).status, 400);
+  assert.equal((await s.api("POST", `/${sp.id}/bans`, { account: "a b" })).status, 400);
+  await assert.rejects(enter("town/a", s.host, as("not an id")), /bad_ticket/);
+  await s.stop();
+});
+
 test("spaces: refused joins do not push redemptions out of the audit log", async () => {
   const s = await spaceServer(["--ip-conns", "200"]), sp = await s.api("POST", "", { prefix: "a/" });
   const inv = await s.api("POST", `/${sp.id}/invites`, { topic: "a/*" });
