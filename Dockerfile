@@ -22,7 +22,7 @@ RUN cd kotlin && ./gradlew --no-daemon --offline -q jar
 RUN jlink --add-modules "$(jdeps --ignore-missing-deps --print-module-deps --multi-release 21 kotlin/build/libs/skwer.jar),jdk.crypto.ec,jdk.unsupported" \
       --strip-debug --no-man-pages --no-header-files --compress=zip-9 --output /jre
 
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN adduser -D -H -u 10001 skwer && mkdir /data && chown skwer /data
 COPY --from=build /jre /opt/jre
 COPY --from=build /src/kotlin/build/libs/skwer.jar /app/skwer.jar
