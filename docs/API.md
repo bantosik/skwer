@@ -259,7 +259,9 @@ Removes an entity for everyone. Refused when someone else owns it, and does noth
 ### `w.send(type, data?, to?)`
 
 A message to everyone else, or to the peer id `to`. Not stored, not delivered to myself, dropped while offline.
-Its order relative to entity changes is not guaranteed.
+Its order relative to entity changes is not guaranteed. A client that sends faster than the server accepts (`--event-rate`,
+and a world's shared `--world-events` for bursts above that) has the extra events dropped silently, so keep steady streams
+such as a cursor to a handful per second with `hz`.
 
 ## Errors
 
