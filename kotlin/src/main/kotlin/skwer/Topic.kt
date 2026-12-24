@@ -114,11 +114,12 @@ class Entity(
     var sess: String = "", // id of the creator if it dies with them
     var ver: ULong = 0u,
     var at: Long = 0,
+    var by: String = "", // who it counts for in the space, see Admit.who
 ) {
     fun change(k: String) = Change(k, value, owner, ver, at)
 }
 
-class Session(val id: String, val player: String, val resume: String, var tokens: Double, var refill: Long, var role: String = "play") {
+class Session(val id: String, val player: String, val resume: String, var tokens: Double, var refill: Long, var role: String = "play", val who: String = player) {
     var cl: Client? = null // null while the connection is down
     var gone = 0L
     var ack: ULong = 0u
@@ -166,6 +167,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     var discard = false // the space was removed, so do not save
     var size = 0L // what this world counts for its space
     private var charged = false // WORLD_COST is part of size
+    private var madeBy = "" // who WORLD_COST counts for
 
     fun closeAll() {
         closing = true
@@ -211,6 +213,11 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
             if (refs > 0 || inbox.isNotEmpty()) return false
             if (unsaved) hub.lost.incrementAndGet()
             hub.topics.remove(hash)
+            // Nothing is on disk without --data. Otherwise what is saved keeps counting for its players.
+            if (budget != null && (cfg.data == "" || discard)) {
+                for ((k, e) in ents) budget.book(e.by, -playerCost(k, e.value))
+                budget.book(madeBy, -WORLD_COST)
+            }
             if (budget != null && size > 0) budget.worlds[hash] = size
             return true
         }
@@ -235,6 +242,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     private fun remove(k: String) {
         val e = ents.remove(k) ?: return
         charge(-cost(k, e.value), false)
+        budget?.book(e.by, -playerCost(k, e.value))
         seq++
         tomb[k] = Change(k, null, "", seq, nowMs(), del = true)
         mark(k, e.sess == "")
@@ -272,11 +280,11 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     }
 
     /** Joins a socket to the world, as a new session or as a returning one. Returns the session or an error code. */
-    fun attach(cl: Client, player: String, resume: String, since: ULong, role: String = "play"): Pair<Session?, String> {
+    fun attach(cl: Client, player: String, resume: String, since: ULong, role: String = "play", who: String = player): Pair<Session?, String> {
         if (closing) return null to "shutting_down"
         // Checked again here: the ban may have come after the ticket was checked, and its kick may have run before this.
-        if (player in bans) return null to "banned"
-        val back = if (resume == "") null else sessions.values.lastOrNull { it.resume == resume && it.player == player }
+        if (player in bans || who in bans) return null to "banned"
+        val back = if (resume == "") null else sessions.values.lastOrNull { it.resume == resume && it.player == player && it.who == who }
         val full = back == null
         val s: Session
         if (back != null) {
@@ -284,11 +292,15 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
             s = back
         } else {
             if (sessions.size >= cfg.maxPeers) return null to "topic_full"
-            if (budget != null && budget.peers.incrementAndGet() > budget.maxPeers) {
-                budget.peers.decrementAndGet()
-                return null to "topic_full"
+            if (budget != null) {
+                if (!budget.takePeer(who)) return null to "player_full"
+                if (budget.peers.incrementAndGet() > budget.maxPeers) {
+                    budget.peers.decrementAndGet()
+                    budget.freePeer(who)
+                    return null to "topic_full"
+                }
             }
-            s = Session(randHex(6), player, randHex(16), 2.0 * cfg.rateMsgs, System.nanoTime())
+            s = Session(randHex(6), player, randHex(16), 2.0 * cfg.rateMsgs, System.nanoTime(), who = who)
             broadcast(peerMsg("join", s.id, player), "")
             sessions[s.id] = s
         }
@@ -306,10 +318,10 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
         return s to ""
     }
 
-    /** Sends a removed player away. Their next hello is refused. */
+    /** Sends a removed player or account away. Their next hello is refused. */
     fun kick(player: String) {
         for ((id, s) in sessions.entries.toList()) {
-            if (s.player != player) continue
+            if (s.player != player && s.who != player) continue
             s.cl?.let {
                 it.dead.set(true)
                 // Closing waits for a write that is stuck on a client that stopped reading: the world must not wait with it.
@@ -329,8 +341,9 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     }
 
     private fun leave(id: String) {
-        sessions.remove(id) ?: return
+        val gone = sessions.remove(id) ?: return
         budget?.peers?.decrementAndGet()
+        budget?.freePeer(gone.who)
         for ((k, e) in ents.entries.toList()) {
             if (e.sess == id) remove(k)
             else if (e.owner == id) {
@@ -410,7 +423,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
         when (m.t) {
             "claim" -> {
                 if (!isNew && e.owner == s.id) return ""
-                if (isNew && !charge(cost(m.k, e.value), e.sess == "")) return "quota"
+                if (isNew && !store(m.k, e, null, e.value, s.who, e.sess == "")) return "quota"
                 e.owner = s.id
             }
             "set", "cas" -> {
@@ -425,9 +438,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
                     v = Obj.sorted(merged)
                 }
                 if (v.size > cfg.maxValue) return "too_big"
-                var delta = cost(m.k, v)
-                if (!isNew) delta -= cost(m.k, e.value)
-                if (!charge(delta, e.sess == "" && m.life != "session")) return "quota"
+                if (!store(m.k, e, if (isNew) null else e.value, v, s.who, e.sess == "" && m.life != "session")) return "quota"
                 e.value = v
                 e.fields = obj
                 if (m.life == "session" && e.sess == "") {
@@ -443,6 +454,33 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     }
 
     // ---- budget of a space ----
+
+    /**
+     * Books a new value for the space and for a player, and reports whether it fits both. An entity counts for whoever
+     * made it or last made it bigger: what others only shrink or replace stays with its writer.
+     */
+    private fun store(k: String, e: Entity, old: ByteArray?, new: ByteArray, who: String, persistent: Boolean): Boolean {
+        if (budget == null) return true
+        val was = if (old == null) 0 else playerCost(k, old)
+        val now = playerCost(k, new)
+        val payer = if (old == null || now > was) who else e.by
+        val world = if (persistent && !charged) WORLD_COST else 0
+        val more = now - (if (payer == e.by) was else 0)
+        if (!budget.book(payer, more)) return false
+        if (!budget.book(who, world)) {
+            budget.book(payer, -more)
+            return false
+        }
+        if (!charge(cost(k, new) - (if (old == null) 0 else cost(k, old)), persistent)) {
+            budget.book(payer, -more)
+            budget.book(who, -world)
+            return false
+        }
+        if (payer != e.by) budget.book(e.by, -was)
+        e.by = payer
+        if (world > 0) madeBy = who
+        return true
+    }
 
     /** Books a change of size and reports whether it fits. Shrinking always does. */
     private fun charge(delta0: Long, persistent: Boolean): Boolean {
@@ -472,7 +510,7 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
             return
         }
         if (!Json.valid(b)) throw IOException("invalid JSON in ${path()}")
-        val f = Json.fields(b, listOf("v", "seq", "ents"), what = "a saved world")
+        val f = Json.fields(b, listOf("v", "seq", "ents", "by", "madeBy"), what = "a saved world")
         Json.long(f["v"], "v")
         seq = Json.ulong(f["seq"], "seq") ?: 0u
         val list = f["ents"]?.takeIf { Json.kind(it) != 'n' }?.let {
@@ -483,6 +521,8 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
             ents[k] = Entity(v, asObject(v), ver = seq, at = nowMs())
             size += cost(k, v)
         }
+        for ((who, keys) in writers(f["by"])) for (k in keys) ents[k]?.by = who
+        madeBy = Json.str(f["madeBy"], "madeBy") ?: ""
         size += WORLD_COST
         charged = true
     }
@@ -490,7 +530,12 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     private fun snapshot(): ByteArray {
         val saved = HashMap<String, ByteArray>()
         for ((k, e) in ents) if (e.sess == "") saved[k] = e.value
-        return Obj().n("v", 1).u("seq", seq).raw("ents", Obj.sorted(saved)).bytes()
+        val x = Obj().n("v", 1).u("seq", seq).raw("ents", Obj.sorted(saved))
+        if (budget != null) {
+            val by = saved.keys.groupBy { ents.getValue(it).by }.filterKeys { it != "" }
+            x.raw("by", Obj.sorted(by.mapValues { strings(it.value) })).s("madeBy", madeBy)
+        }
+        return x.bytes()
     }
 
     /** Takes the result of a finished write. Only a write that worked counts as saved. */
@@ -527,6 +572,11 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
         if (cfg.data != "") saved(runCatching { writeFile(path(), snapshot()) }.exceptionOrNull())
     }
 }
+
+/** Who wrote which entities, as a saved world of a space holds it: {"who": ["key", ...]}. */
+fun writers(raw: ByteArray?): List<Pair<String, List<String>>> =
+    if (raw == null || Json.kind(raw) != '{') emptyList()
+    else Json.members(raw).map { (who, keys) -> who to Json.elements(keys).map { Json.str(it, "by") ?: "" } }
 
 /** An error as one line, like Go prints its errors. */
 fun describe(e: Throwable): String = when (e) {
@@ -582,7 +632,7 @@ class Hub(val cfg: Config) {
         perAddress.computeIfPresent(from) { _, n -> if (n <= 1) null else n - 1 }
     }
 
-    class Got(val topic: Topic?, val code: String = "", val msg: String = "", val role: String = "play")
+    class Got(val topic: Topic?, val code: String = "", val msg: String = "", val role: String = "play", val who: String = "")
 
     private fun refusal(code: String, msg: String) = Got(null, code, msg)
 
@@ -595,6 +645,7 @@ class Hub(val cfg: Config) {
             var c: Budget? = null
             var dir = cfg.data
             var role = "play"
+            var who = player
             var bans: Set<String> = emptySet()
             if (cfg.closed) {
                 val sp = spaceOf(name)
@@ -608,6 +659,7 @@ class Hub(val cfg: Config) {
                     c = a.budget
                     dir = a.dir
                     role = a.role
+                    who = a.who
                     bans = sp.bans
                 } else return refusal("unknown_topic", "no space owns this topic")
             }
@@ -629,7 +681,7 @@ class Hub(val cfg: Config) {
                 Thread.ofVirtual().name("topic-" + hash.take(8)).start(t::run)
             }
             t.refs++
-            return Got(t, role = role)
+            return Got(t, role = role, who = who)
         }
     }
 

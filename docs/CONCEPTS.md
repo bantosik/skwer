@@ -150,6 +150,7 @@ Every world belongs to exactly one budget, and all worlds of a budget share it:
 | Budget | Holds |
 |---|---|
 | A space | `maxPeers` (connections over all its worlds) and `maxBytes` (stored data over all its worlds), set by the operator |
+| A player in a space | `playerPeers` and `playerBytes`, their share of the space. Counted by the account in the ticket, or else by the browser's key |
 | Open server | No shared budget; only the per-world and per-connection limits |
 
 Per-world and per-connection limits apply everywhere: connections per world (`--max-peers`), entities per world

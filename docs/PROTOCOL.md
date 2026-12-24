@@ -40,6 +40,7 @@ space (tickets from a game backend) or the server's own key (tickets from `POST 
 | `top` | A topic, or a prefix ending in `*` | It matches the topic in `hello`. |
 | `role` | `play` or `watch` | It is one of these. |
 | `sub` | Player id (`p_...` or `g_...`) | It equals the player proven in the same `hello`. Optional in backend tickets, always set by `POST /tickets`. |
+| `acc` | Optional: the player's account in the game backend, 1-64 characters from `A-Z a-z 0-9 _ -` | It is not banned. Needs `sub`. Limits per player and bans count for it instead of the player id. |
 | `aud` | The server's host, as in `hello` | It equals the server's host. |
 | `exp` | Expiry, Unix seconds | It is not more than 60 s in the past. |
 
@@ -100,7 +101,8 @@ So it can miss intermediate values but never falls behind.
 Error codes in `err`: `bad_message`, `version`, `bad_topic`, `auth`, `unknown_topic` (closed server, no space owns the topic).
 For a space: `no_ticket`, `bad_ticket`, `ticket_expired` (worth one retry with a fresh ticket), `wrong_topic`, `banned`,
 `origin` (the space does not allow this page). A banned player's socket is closed with 1008 `banned`. A page from a forbidden origin does not get this far:
-it is refused with HTTP 403. Temporary ones, worth retrying: `topic_full`, `server_full`, `address_full`, `shutting_down`, `storage`.
+it is refused with HTTP 403. Temporary ones, worth retrying: `topic_full`, `player_full` (this player has `playerPeers`
+connections in the space), `server_full`, `address_full`, `shutting_down`, `storage`.
 `address_full` (the address has `--ip-conns` connections open) comes instead of the `challenge`, right after the upgrade.
 
 Reasons in `res`: `role`, `owned`, `reserved`, `conflict`, `too_big`, `full`, `quota`, `rate`, `bad_key`, `bad_value`, `bad_message`.

@@ -27,6 +27,8 @@ Durations look like `500ms`, `10s`, `1h`.
 | `--max-topics` | `SKWER_MAX_TOPICS` | `1000` | Topics in memory at once. A topic leaves memory when its last client does. |
 | `--max-value` | `SKWER_MAX_VALUE` | `16384` | Largest entity value or event payload, in bytes of JSON. |
 | `--origins` | `SKWER_ORIGINS` | `*` | Comma-separated page origins allowed to connect, for example https://my.game. * allows any. |
+| `--player-bytes` | `SKWER_PLAYER_BYTES` | `1048576` | What one player may store in a space, over all its worlds, in bytes, unless the space says otherwise. |
+| `--player-peers` | `SKWER_PLAYER_PEERS` | `5` | Connections of one player in a space, over all its worlds, unless the space says otherwise. A player is the account in the ticket, or else the browser's key. |
 | `--proxies` | `SKWER_PROXIES` | `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | Comma-separated addresses or networks of your reverse proxies. For a connection from one of them, the client's address is read from X-Forwarded-For. Empty trusts nobody. |
 | `--rate` | `SKWER_RATE` | `200` | Messages per second accepted from one client. Short bursts of twice as many are fine. |
 | `--save` | `SKWER_SAVE` | `5s` | How often changed worlds are written to disk. A crash can lose up to this much. |
@@ -101,6 +103,13 @@ On a closed Skwer server every topic must start with the prefix of a space; any 
 `--grace`; `maxBytes` counts keys and values, and 4096 bytes for each world. Players' own entities are free, so people
 can still move when the space is full.
 
+So that one player cannot use up a space, each player has a share of it: `playerPeers` connections and `playerBytes`
+stored, over all worlds of the space. Past the first a join is refused with `player_full`, past the second a write with
+`quota`. An entity counts for whoever made it or last made it bigger, plus 128 bytes; a world's 4096 bytes count for whoever
+first stored something in it. "Player" here means the account named in the ticket (step 2b), or without one the browser's
+key. With access codes and open topics a new browser is a new player with a new share, so there the share stops accidents, not
+someone determined: limit the `uses` of the code.
+
 ### Step 1. The operator makes a space
 
 Done once per game. The operator picks the prefix; it must not overlap another space's prefix.
@@ -156,7 +165,8 @@ curl -H "$A" -X PATCH -d '{"keys":["<public>"]}' http://localhost:8080/admin/spa
 ```
 
 Then the game page calls `join(..., { access: { ticket: fn } })`. The Skwer client library calls `fn` whenever it needs a
-ticket; `fn` asks the game backend, which checks its own login and returns `signTicket(...)` from
+ticket; `fn` asks the game backend, which checks its own login and returns `signTicket(...)`, with the player's account id in
+`account` so that limits and bans follow the person and not the browser, from
 [examples/sign-ticket.mjs](/examples/sign-ticket.mjs). The recipe "Closed server with spaces" in [llms.txt](llms.txt) shows
 the game page and the game backend side by side.
 
@@ -190,7 +200,10 @@ curl -H "$A" -d '{"player":"p_..."}' http://localhost:8080/admin/spaces/ID/bans
 
 The player is disconnected from every world of the space and refused until `DELETE /admin/spaces/ID/bans/p_...`.
 A player id comes from a key the player's browser makes, so a new browser is a new player. With access codes a ban slows
-someone down and deleting the code stops them. Where a ban must hold, use step 2b: then the game backend's login decides.
+someone down and deleting the code stops them. Where a ban must hold, use step 2b with `account` in `signTicket`: banning a
+player then also bans the account they came with, in every browser. If several accounts used that browser, only the player
+id is banned, because the Skwer server cannot tell whose fault it was: ban the right account by name. `{"account":"..."}` bans an account by name. In the
+list of `bans` an account starts with `@`, and `DELETE /admin/spaces/ID/bans/@ACCOUNT` lets it back in.
 
 ### Reference: admin API for spaces
 
@@ -198,16 +211,16 @@ All calls need the header `Authorization: Bearer $SKWER_ADMIN_TOKEN`. Errors are
 
 | Call | Does |
 |---|---|
-| `POST /admin/spaces` | Makes a space. JSON: `prefix` (required: lower-case names ending in `/`, not overlapping another space), optional `note`, `maxPeers`, `maxBytes`, `keys` (up to 8 Ed25519 public keys from `skwer keys`), `open` (list of `{topic, role}`), `origins` (web pages allowed to use the space, such as `https://my.game`; empty means any page that `--origins` allows). Answers 201 with `id`. |
+| `POST /admin/spaces` | Makes a space. JSON: `prefix` (required: lower-case names ending in `/`, not overlapping another space), optional `note`, `maxPeers`, `maxBytes`, `playerPeers`, `playerBytes`, `keys` (up to 8 Ed25519 public keys from `skwer keys`), `open` (list of `{topic, role}`), `origins` (web pages allowed to use the space, such as `https://my.game`; empty means any page that `--origins` allows). Answers 201 with `id`. |
 | `GET /admin/spaces` | `{"spaces":[...]}`: settings, `bans`, number of `invites`, and current use: `peers`, `bytes`, `worlds`. |
-| `PATCH /admin/spaces/ID` | Changes `note`, `maxPeers`, `maxBytes`, `keys`, `open` or `origins`. Each given field replaces the old value. |
+| `PATCH /admin/spaces/ID` | Changes `note`, `maxPeers`, `maxBytes`, `playerPeers`, `playerBytes`, `keys`, `open` or `origins`. Each given field replaces the old value. |
 | `DELETE /admin/spaces/ID` | Disconnects everyone and **deletes all worlds of the space for good**. |
 | `POST /admin/spaces/ID/invites` | Makes an access code. `topic` is required: one topic, or a prefix ending in `*` (`town/*` for the whole space). Optional: `role` (`play` or `watch`), `uses` (number of different players, 0 for no limit), `expires` (RFC 3339 time), `note`. **The answer is the only place the code appears.** |
 | `GET /admin/spaces/ID/invites` | Lists the access codes, without the codes themselves, with `used`: the number of different players, or for a code without a limit the number of redemptions, returning players included. |
 | `DELETE /admin/spaces/ID/invites/IID` | Deletes an access code. Worlds stay. Tickets made from it before stay valid until they expire. |
 | `GET /admin/spaces/ID/events` | The last 1000 refusals (`redeem_refused`, `join_refused`) and, kept apart so that refusals cannot push them out, the last 1000 of `redeem`, `invite_made`, `invite_removed`, `ban` and `unban`. Each with `player`, `from` (address), `invite` and the refusal `code`. Never an access code, ticket or key. Kept in memory; each event is also a line starting with `audit` in the Skwer server's log. |
-| `POST /admin/spaces/ID/bans` | `{"player":"p_..."}`. Disconnects the player from every world of the space and refuses them from then on. |
-| `DELETE /admin/spaces/ID/bans/PLAYER` | Lifts a ban. |
+| `POST /admin/spaces/ID/bans` | `{"player":"p_..."}` or `{"account":"..."}`. Disconnects the player from every world of the space and refuses them from then on. The account in their tickets is banned with them, unless several accounts used that browser. |
+| `DELETE /admin/spaces/ID/bans/PLAYER` | Lifts one ban: a player id, or `@ACCOUNT`. |
 
 **Tickets.** A ticket made from an access code is valid for `--ticket-ttl` (15 minutes by default). The Skwer server checks
 a ticket only when a player joins, so an expiring ticket never ends a game in progress. An access code with `uses` counts

@@ -109,7 +109,7 @@ private fun Hub.session(r: Request, ws: WsConn) {
         val cl = Client(ws)
         val writer = Thread.ofVirtual().start(cl::writer)
         try {
-            joined(t, cl, player, got.role, hello, ws, ::refuse)
+            joined(t, cl, player, got.who, got.role, hello, ws, ::refuse)
         } finally {
             writer.interrupt()
         }
@@ -118,11 +118,15 @@ private fun Hub.session(r: Request, ws: WsConn) {
     }
 }
 
-private fun joined(t: Topic, cl: Client, player: String, role: String, hello: InMsg, ws: WsConn, refuse: (String, String) -> Unit) {
+private fun joined(t: Topic, cl: Client, player: String, who: String, role: String, hello: InMsg, ws: WsConn, refuse: (String, String) -> Unit) {
     val joined = java.util.concurrent.CompletableFuture<Pair<Session?, String>>()
-    t.inbox.put { joined.complete(t.attach(cl, player, hello.resume, hello.since, role)) }
+    t.inbox.put { joined.complete(t.attach(cl, player, hello.resume, hello.since, role, who)) }
     val (s, e) = joined.get()
-    if (s == null) return refuse(e, if (e == "banned") "you were removed from this space" else "cannot join this topic now")
+    if (s == null) return refuse(e, when (e) {
+        "banned" -> "you were removed from this space"
+        "player_full" -> "you have too many connections open here, close another tab"
+        else -> "cannot join this topic now"
+    })
     var clean = false
     try {
         while (true) {

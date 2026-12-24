@@ -70,6 +70,16 @@ class Space(
 ) {
     val bans: MutableSet<String> = ConcurrentHashMap.newKeySet() // changed under hub.mu, also read by the worlds' threads
     val invites = LinkedHashMap<String, Invite>() // by id
+
+    /**
+     * The accounts each player came with. Banning a player bans the account too, but only if it is the only one: people
+     * who share a browser are one player, and one of them must not get the other banned. The newest players, in memory,
+     * guarded by hub.mu.
+     */
+    val accounts = object : LinkedHashMap<String, Set<String>>() {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Set<String>>) = size > 10_000
+    }
+
     // The newest AUDIT_KEEP of each, in memory; every one is also in the server log. Refusals are kept apart,
     // because anybody can cause them: they must not push out who redeemed which code.
     private val done = ArrayDeque<Pair<Long, ByteArray>>()
@@ -120,7 +130,13 @@ fun guestOf(secret: String) = "g_" + shortHash(secret.toByteArray())
 
 // ---- tickets ----
 
-class Ticket(val sp: String, val top: String, val role: String, val sub: String, val aud: String, val exp: Long)
+class Ticket(val sp: String, val top: String, val role: String, val sub: String, val aud: String, val exp: Long, val acc: String = "")
+
+/** An account of a game backend, as a ticket names it in acc. */
+private val accountRe = Regex("[A-Za-z0-9_-]{1,64}")
+
+/** An account in bans and limits, next to player ids: the @ keeps an account named like a player apart from that player. */
+fun whoOf(account: String) = "@$account"
 
 class BadTicket(val code: String, msg: String) : Exception(msg)
 
@@ -164,10 +180,12 @@ fun readTicket(token: String, keys: List<ByteArray>): Ticket {
         val input = (parts[0] + "." + parts[1]).toByteArray()
         if (keys.none { ed25519Verify(it, input, sig) }) throw BadTicket("bad_ticket", "the ticket signature is not valid for this space")
         if (!Json.valid(body)) throw BadTicket("bad_ticket", "the ticket claims are not JSON")
-        val f = Json.fields(body, listOf("sp", "top", "role", "sub", "aud", "exp"))
+        val f = Json.fields(body, listOf("sp", "top", "role", "sub", "aud", "exp", "acc"))
+        val acc = Json.str(f["acc"], "acc") ?: ""
+        if (acc != "" && !accountRe.matches(acc)) throw BadTicket("bad_ticket", "the account in the ticket must be 1-64 characters from A-Z a-z 0-9 _ -")
         return Ticket(
             Json.str(f["sp"], "sp") ?: "", Json.str(f["top"], "top") ?: "", Json.str(f["role"], "role") ?: "play",
-            Json.str(f["sub"], "sub") ?: "", Json.str(f["aud"], "aud") ?: "", Json.long(f["exp"], "exp") ?: 0,
+            Json.str(f["sub"], "sub") ?: "", Json.str(f["aud"], "aud") ?: "", Json.long(f["exp"], "exp") ?: 0, acc,
         )
     } catch (e: JsonError) {
         throw BadTicket("bad_ticket", "the ticket claims are not valid: " + e.message)
@@ -176,7 +194,8 @@ fun readTicket(token: String, keys: List<ByteArray>): Ticket {
 
 // ---- the hub's side ----
 
-class Admit(val budget: Budget, val dir: String, val role: String)
+/** who: whom limits and bans count for. The account in the ticket if it names one, since a player can make new ids at will; else the player. */
+class Admit(val budget: Budget, val dir: String, val role: String, val who: String)
 
 fun Hub.spaceOf(topic: String): Space? = spaces.values.firstOrNull { topic.startsWith(it.prefix) }
 
@@ -199,6 +218,7 @@ fun Hub.checkSignature(topic: String, ticket: String): Proof? {
 fun Hub.admit(sp: Space, topic: String, ticket: String, proof: Proof?, player: String, origin: String, host: String): Admit {
     if (!sp.originOK(origin)) throw BadTicket("origin", "this space does not allow pages from $origin")
     if (player in sp.bans) throw BadTicket("banned", "you were removed from this space")
+    var who = player
     val role = if (ticket == "") {
         sp.openRole(topic).ifEmpty { throw BadTicket("no_ticket", "this world needs a ticket: enter an access code or sign in") }
     } else {
@@ -211,9 +231,17 @@ fun Hub.admit(sp: Space, topic: String, ticket: String, proof: Proof?, player: S
         if (!t.top.startsWith(sp.prefix) || !patternMatches(t.top, topic)) throw BadTicket("wrong_topic", "the ticket does not open this world")
         if (t.sub != "" && t.sub != player) throw BadTicket("bad_ticket", "the ticket belongs to another player")
         if (t.role !in ROLES) throw BadTicket("bad_ticket", "unknown role ${goQuote(t.role)}")
+        if (t.acc != "") {
+            // Without a player anyone holding the ticket could play, and be banned, as this account.
+            if (t.sub == "") throw BadTicket("bad_ticket", "a ticket that names an account must name its player too")
+            who = whoOf(t.acc)
+            if (who in sp.bans) throw BadTicket("banned", "you were removed from this space")
+            val known = sp.accounts.remove(player) ?: emptySet() // removed, so that it counts as the newest again
+            sp.accounts[player] = if (known.size < 8) known + who else known
+        }
         t.role
     }
-    return Admit(sp.budget, spaceDir(sp.budget), role)
+    return Admit(sp.budget, spaceDir(sp.budget), role, who)
 }
 
 // ---- storage ----
@@ -221,7 +249,8 @@ fun Hub.admit(sp: Space, topic: String, ticket: String, proof: Proof?, player: S
 fun Hub.spacesFile(): Path = Path.of(cfg.data, "spaces.json")
 
 private fun Space.stored(): ByteArray = Obj().s("id", id).s("note", note).s("prefix", prefix).s("created", formatTime(created))
-    .n("maxPeers", budget.maxPeers).n("maxBytes", budget.maxBytes).raw("keys", strings(keys))
+    .n("maxPeers", budget.maxPeers).n("maxBytes", budget.maxBytes)
+    .n("playerPeers", budget.playerPeers).n("playerBytes", budget.playerBytes).raw("keys", strings(keys))
     .list("open", open.map { it.json() }).raw("origins", strings(origins)).raw("bans", strings(bans))
     .list("invites", invites.values.map { it.stored() }).bytes()
 
@@ -303,10 +332,11 @@ fun Hub.loadSpaces() {
     if (!Json.valid(b)) throw JsonError("invalid JSON in $f")
     val list = if (Json.kind(b) == 'n') emptyList() else Json.elements(b)
     for (raw in list) {
-        val x = Json.fields(raw, listOf("id", "note", "prefix", "created", "maxPeers", "maxBytes", "keys", "open", "origins", "bans", "invites"))
+        val x = Json.fields(raw, listOf("id", "note", "prefix", "created", "maxPeers", "maxBytes", "playerPeers", "playerBytes", "keys", "open", "origins", "bans", "invites"))
         val id = Json.str(x["id"], "id") ?: ""
         val created = time(Json.str(x["created"], "created")) ?: Instant.EPOCH
-        val budget = Budget(id, Json.long(x["maxPeers"], "maxPeers") ?: cfg.spacePeers, Json.long(x["maxBytes"], "maxBytes") ?: cfg.spaceBytes)
+        val budget = Budget(id, Json.long(x["maxPeers"], "maxPeers") ?: cfg.spacePeers, Json.long(x["maxBytes"], "maxBytes") ?: cfg.spaceBytes,
+            Json.long(x["playerPeers"], "playerPeers") ?: cfg.playerPeers, Json.long(x["playerBytes"], "playerBytes") ?: cfg.playerBytes)
         val sp = Space(id, Json.str(x["note"], "note") ?: "", Json.str(x["prefix"], "prefix") ?: "", created,
             strList(x["keys"], "keys"), openRules(x["open"]), strList(x["origins"], "origins"), budget)
         sp.bans.addAll(strList(x["bans"], "bans"))
@@ -332,10 +362,28 @@ fun Hub.countWorlds(c: Budget) {
     val files = File(spaceDir(c)).listFiles() ?: emptyArray()
     for (file in files) {
         if (!file.name.endsWith(".json")) continue // left over from an interrupted write
-        val size = file.length() + WORLD_COST
+        val size = try {
+            countWorld(c, file.readBytes())
+        } catch (e: Exception) { // joining it will say what is wrong
+            file.length() + WORLD_COST
+        }
         c.worlds[file.name.removeSuffix(".json")] = size
         c.bytes.addAndGet(size)
     }
+}
+
+/** The size of a saved world. Also books it for the players who wrote it. */
+private fun countWorld(c: Budget, b: ByteArray): Long {
+    if (!Json.valid(b)) throw JsonError("invalid JSON")
+    val f = Json.fields(b, listOf("ents", "by", "madeBy"), what = "a saved world")
+    val ents = f["ents"]?.takeIf { Json.kind(it) == '{' }?.let { Json.members(it) } ?: emptyList()
+    val by = writers(f["by"])
+    val madeBy = Json.str(f["madeBy"], "madeBy") ?: ""
+    val costs = ents.associate { (k, v) -> k to playerCost(k, v) }
+    // Past the limit too: what is stored counts, and the player cannot add to it.
+    for ((who, keys) in by) c.count(who, keys.sumOf { costs[it] ?: 0L })
+    c.count(madeBy, WORLD_COST)
+    return ents.sumOf { (k, v) -> cost(k, v) } + WORLD_COST
 }
 
 /** This server's key for tickets of invites. Kept in --data, so tickets survive a restart. */
@@ -522,7 +570,8 @@ fun Hub.spaceInfo(sp: Space): ByteArray {
     val c = sp.budget
     val n = c.worlds.size + topics.values.count { it.budget === c }
     return Obj().s("id", sp.id).s("note", sp.note).s("prefix", sp.prefix).s("created", formatTime(sp.created))
-        .n("peers", c.peers.get()).n("maxPeers", c.maxPeers).n("bytes", c.bytes.get()).n("maxBytes", c.maxBytes).n("worlds", n.toLong())
+        .n("peers", c.peers.get()).n("maxPeers", c.maxPeers).n("bytes", c.bytes.get()).n("maxBytes", c.maxBytes)
+        .n("playerPeers", c.playerPeers).n("playerBytes", c.playerBytes).n("worlds", n.toLong())
         .raw("keys", strings(sp.keys)).list("open", sp.open.map { it.json() }).raw("origins", strings(sp.origins))
         .raw("bans", strings(sp.bans)).n("invites", sp.invites.size.toLong()).bytes()
 }
@@ -567,7 +616,7 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
     }
 
     router.handle("POST /admin/spaces", admin { r ->
-        val f = jsonBody(r, listOf("note", "prefix", "maxPeers", "maxBytes", "keys", "open", "origins")) ?: return@admin
+        val f = jsonBody(r, listOf("note", "prefix", "maxPeers", "maxBytes", "playerPeers", "playerBytes", "keys", "open", "origins")) ?: return@admin
         try {
             val prefix = Json.str(f["prefix"], "prefix") ?: ""
             if (!prefixRe.matches(prefix)) throw Bad("prefix must be lower-case names ending in /, for example town/")
@@ -575,12 +624,14 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
             if (note.toByteArray().size > 200) throw Bad("note at most 200 bytes")
             val maxPeers = Json.long(f["maxPeers"], "maxPeers") ?: cfg.spacePeers
             val maxBytes = Json.long(f["maxBytes"], "maxBytes") ?: cfg.spaceBytes
-            if (maxPeers < 1 || maxBytes < 1) throw Bad("maxPeers and maxBytes must be at least 1")
+            val playerPeers = Json.long(f["playerPeers"], "playerPeers") ?: cfg.playerPeers
+            val playerBytes = Json.long(f["playerBytes"], "playerBytes") ?: cfg.playerBytes
+            if (minOf(maxPeers, maxBytes, playerPeers, playerBytes) < 1) throw Bad("maxPeers, maxBytes, playerPeers and playerBytes must be at least 1")
             val keys = strList(f["keys"], "keys").also(::checkKeys)
             val origins = strList(f["origins"], "origins").also(::checkOrigins)
             val now = Instant.now().truncatedTo(ChronoUnit.MILLIS)
             val id = "sp_" + randHex(6)
-            val sp = Space(id, note, prefix, now, keys, emptyList(), origins, Budget(id, maxPeers, maxBytes))
+            val sp = Space(id, note, prefix, now, keys, emptyList(), origins, Budget(id, maxPeers, maxBytes, playerPeers, playerBytes))
             sp.open = openRules(f["open"]).also { checkRules(it, sp) }
             mu.withLock {
                 spaces.values.firstOrNull { it.prefix.startsWith(prefix) || prefix.startsWith(it.prefix) }?.let {
@@ -602,21 +653,25 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
     })
     router.handle("PATCH /admin/spaces/{id}", admin { r ->
         withSpace(r) { sp ->
-            val f = jsonBody(r, listOf("note", "maxPeers", "maxBytes", "keys", "open", "origins")) ?: return@withSpace
+            val f = jsonBody(r, listOf("note", "maxPeers", "maxBytes", "playerPeers", "playerBytes", "keys", "open", "origins")) ?: return@withSpace
             try {
                 val note = Json.str(f["note"], "note")
                 if (note != null && note.toByteArray().size > 200) throw Bad("note at most 200 bytes")
                 val maxPeers = Json.long(f["maxPeers"], "maxPeers")
                 val maxBytes = Json.long(f["maxBytes"], "maxBytes")
-                if ((maxPeers ?: 1) < 1 || (maxBytes ?: 1) < 1) throw Bad("maxPeers and maxBytes must be at least 1")
+                val playerPeers = Json.long(f["playerPeers"], "playerPeers")
+                val playerBytes = Json.long(f["playerBytes"], "playerBytes")
+                if (listOfNotNull(maxPeers, maxBytes, playerPeers, playerBytes).any { it < 1 }) throw Bad("maxPeers, maxBytes, playerPeers and playerBytes must be at least 1")
                 val keys = f["keys"]?.let { strList(it, "keys") }?.also(::checkKeys)
                 val origins = f["origins"]?.let { strList(it, "origins") }?.also(::checkOrigins)
                 val open = f["open"]?.let { openRules(it) }?.also { checkRules(it, sp) }
                 mu.withLock {
-                    val old = listOf(sp.note, sp.budget.maxPeers, sp.budget.maxBytes, sp.keys, sp.origins, sp.open)
+                    val old = listOf(sp.note, sp.budget.maxPeers, sp.budget.maxBytes, sp.keys, sp.origins, sp.open, sp.budget.playerPeers, sp.budget.playerBytes)
                     note?.let { sp.note = it }
                     maxPeers?.let { sp.budget.maxPeers = it }
                     maxBytes?.let { sp.budget.maxBytes = it }
+                    playerPeers?.let { sp.budget.playerPeers = it }
+                    playerBytes?.let { sp.budget.playerBytes = it }
                     keys?.let { sp.keys = it }
                     origins?.let { sp.origins = it }
                     open?.let { sp.open = it }
@@ -624,6 +679,7 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
                     change(r, {
                         sp.note = old[0] as String; sp.budget.maxPeers = old[1] as Long; sp.budget.maxBytes = old[2] as Long
                         sp.keys = old[3] as List<String>; sp.origins = old[4] as List<String>; sp.open = old[5] as List<OpenRule>
+                        sp.budget.playerPeers = old[6] as Long; sp.budget.playerBytes = old[7] as Long
                     }) { reply(r, 200, spaceInfo(sp)) }
                 }
             } catch (e: Bad) {
@@ -714,26 +770,32 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
     })
     router.handle("POST /admin/spaces/{id}/bans", admin { r ->
         withSpace(r) { sp ->
-            val f = jsonBody(r, listOf("player")) ?: return@withSpace
-            val player = try {
-                Json.str(f["player"], "player") ?: ""
+            val f = jsonBody(r, listOf("player", "account")) ?: return@withSpace
+            val (player, account) = try {
+                (Json.str(f["player"], "player") ?: "") to (Json.str(f["account"], "account") ?: "")
             } catch (e: JsonError) {
                 return@withSpace fail(r, 400, "bad_request", e.message!!)
             }
-            if (!Regex("[pg]_[A-Za-z0-9_-]{16}").matches(player)) return@withSpace fail(r, 400, "bad_request", "player must be an id like p_... or g_...")
-            val added = mu.withLock {
+            if ((player == "") == (account == "")) return@withSpace fail(r, 400, "bad_request", "needs player or account, one of them")
+            if (player != "" && !Regex("[pg]_[A-Za-z0-9_-]{16}").matches(player)) return@withSpace fail(r, 400, "bad_request", "player must be an id like p_... or g_...")
+            if (account != "" && !accountRe.matches(account)) return@withSpace fail(r, 400, "bad_request", "account must be 1-64 characters from A-Z a-z 0-9 _ -")
+            val (who, added) = mu.withLock {
                 if (sp.bans.size >= 100_000) return@withSpace fail(r, 400, "bad_request", "too many bans")
-                val added = sp.bans.add(player)
+                // The account too: a new browser makes a new player, but the account stays. See Space.accounts.
+                val who = if (account != "") listOf(whoOf(account)) else listOfNotNull(player, sp.accounts[player]?.singleOrNull())
+                val added = who.filter { sp.bans.add(it) }
                 try {
                     saveSpaces()
                 } catch (e: Exception) {
-                    if (added) sp.bans.remove(player)
+                    sp.bans.removeAll(added.toSet())
                     return@withSpace fail(r, 500, "storage", "cannot save: " + describe(e))
                 }
-                added
+                who to added.isNotEmpty()
             }
-            audit(sp, "ban", "player" to player)
-            kick(sp, player, discard = false)
+            for (w in who) {
+                audit(sp, "ban", "player" to w)
+                kick(sp, w, discard = false)
+            }
             val info = mu.withLock { spaceInfo(sp) }
             reply(r, if (added) 201 else 200, info)
         }
