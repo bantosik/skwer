@@ -128,8 +128,16 @@ private fun joined(t: Topic, cl: Client, player: String, who: String, role: Stri
         else -> "cannot join this topic now"
     })
     var clean = false
+    val rate = t.hub.cfg.rateMsgs
     try {
         while (true) {
+            // Over the inbound ceiling: park this (virtual) thread briefly instead of reading, so the flood
+            // backs up in the kernel and TCP slows the sender, rather than being read and parsed at full speed.
+            var naps = 0
+            while (s.overReadRate(rate)) {
+                Thread.sleep(2)
+                if (++naps > 8000) break // ~16 s; if they stop sending, the read deadline then applies as usual
+            }
             val raw = ws.read()
             val m = try {
                 InMsg.parse(raw)

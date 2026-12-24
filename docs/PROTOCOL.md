@@ -76,7 +76,7 @@ with `n` greater than `ack` and every unanswered `claim` and `cas`, with their o
 | `claim` | `n`, `k` | Take ownership. Always answered with `res`. |
 | `release` | `n`, `k` | Give ownership back. |
 | `cas` | `n`, `k`, `ver`, `val` | Replace the value if its version is still `ver`, 0 for "does not exist". Always answered with `res`. |
-| `send` | `type`, `data`, `to?` | Event for others, or for one peer. Over the limits it is dropped silently. |
+| `send` | `type`, `data`, `to?` | Event for others, or for one peer. Dropped silently over `--event-rate` per client, once the world's shared `--world-events` is also used up. |
 | `ping` | `c` | Answered by `pong` with the same `c`. For the clock. |
 
 ## Server to client

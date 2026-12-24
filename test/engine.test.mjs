@@ -854,3 +854,21 @@ test("smooth moves evenly, also with 40 ms of delay each way", async () => {
   console.log("speeds", speeds[0].toFixed(1), speeds[3].toFixed(1), speeds.at(-4).toFixed(1), speeds.at(-1).toFixed(1), "of 10");
   assert.ok(speeds[3] > 5 && speeds.at(-4) < 15, "real speed is 10"); p.close();
 });
+
+test("events: one client's flood cannot use up another client's share", { timeout: 20_000 }, async () => {
+  const s = await startServer(["--event-rate", "5", "--world-events", "5"]);
+  const t = topic();
+  const flood = join(`${s.host}/${t}`, {}); open.push(flood); await flood.ready;
+  const honest = join(`${s.host}/${t}`, { identity: "guest" }); open.push(honest); await honest.ready;
+  const watch = join(`${s.host}/${t}`, { identity: "guest" }); open.push(watch); await watch.ready;
+  let got = 0, floodGot = 0;
+  watch.on("event", "honest", () => got++);
+  watch.on("event", "flood", () => floodGot++);
+  // one client blasts events; the other sends a steady 4/s, within its own --event-rate of 5
+  const blast = setInterval(() => { for (let i = 0; i < 20; i++) flood.send("flood", { x: 1 }); }, 3);
+  for (let i = 0; i < 5; i++) { honest.send("honest", { i }); await sleep(250); }
+  await sleep(300); clearInterval(blast); await sleep(150);
+  assert.equal(got, 5, `all of the steady client's events arrived despite the flood (got ${got})`);
+  assert.ok(floodGot > 0 && floodGot < 80, `the flood is throttled, not silenced (delivered ${floodGot})`);
+  await s.stop();
+});

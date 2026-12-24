@@ -19,6 +19,7 @@ Durations look like `500ms`, `10s`, `1h`.
 | `--admin-token` | `SKWER_ADMIN_TOKEN` | `""` | Secret for the admin API, at least 16 characters. Prefer the environment variable: flags are visible to other programs. |
 | `--closed` | `SKWER_CLOSED` | `false` | Only open topics of a space made through the admin API, with a ticket or an open rule of the space. Needs --admin-token. |
 | `--data` | `SKWER_DATA` | `./data` | Directory for saved worlds, one file per topic. Empty string keeps everything in memory only. |
+| `--event-rate` | `SKWER_EVENT_RATE` | `20` | Events (send) per second always accepted from one client, whatever others in the world are doing. Short bursts of twice as many are fine. |
 | `--grace` | `SKWER_GRACE` | `10s` | How long a dropped client keeps its id, claims and session entities. A clean leave has no grace. |
 | `--host` | `SKWER_HOST` | `""` | Public host name (with port if not 443/80) that clients connect to. Set it when a reverse proxy changes the Host header. Empty uses the Host header. |
 | `--ip-conns` | `SKWER_IP_CONNS` | `50` | Connections from one address at once, over all topics. An IPv6 address counts with its whole /64 network. Players behind one router share it, so raise it for a school or an event. |
@@ -36,6 +37,7 @@ Durations look like `500ms`, `10s`, `1h`.
 | `--space-peers` | `SKWER_SPACE_PEERS` | `20` | Clients per space, over all its worlds, unless the space says otherwise. |
 | `--tick` | `SKWER_TICK` | `66ms` | How often changes are sent to clients. It is also the default send interval of the client. |
 | `--ticket-ttl` | `SKWER_TICKET_TTL` | `15m0s` | How long a ticket made from an access code stays valid. It is checked when a client joins, not while it plays. |
+| `--world-events` | `SKWER_WORLD_EVENTS` | `200` | Events (send) per second a whole world broadcasts beyond each client's --event-rate, shared by everyone in it. Caps the cost of broadcasting to a crowded world. Short bursts of twice as many are fine. |
 <!-- end -->
 
 ## What the server serves

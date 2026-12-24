@@ -134,6 +134,35 @@ class Session(val id: String, val player: String, val resume: String, var tokens
         tokens--
         return true
     }
+
+    // Inbound ceiling, checked before a message is even parsed, so a flood cannot burn CPU on parsing
+    // and JSON validation. A connection over it is left unread and TCP slows the sender. The ceiling is
+    // twice --rate (the documented burst), so a client within its rate never waits.
+    var readTokens = 0.0
+    var readRefill = 0L
+
+    fun overReadRate(rate: Long): Boolean {
+        val now = System.nanoTime()
+        val cap = 4.0 * rate
+        readTokens = minOf(cap, readTokens + (if (readRefill == 0L) cap else (now - readRefill) / 1e9 * rate * 2))
+        readRefill = now
+        if (readTokens < 1) return true
+        readTokens--
+        return false
+    }
+
+    // A player's own share of events, always theirs however much others in the world send.
+    var eventTokens = 0.0
+    var eventRefill = 0L
+
+    fun allowEvent(rate: Long): Boolean {
+        val now = System.nanoTime()
+        eventTokens = minOf(2.0 * rate, eventTokens + (if (eventRefill == 0L) 2.0 * rate else (now - eventRefill) / 1e9 * rate))
+        eventRefill = now
+        if (eventTokens < 1) return false
+        eventTokens--
+        return true
+    }
 }
 
 fun nowMs() = System.currentTimeMillis()
@@ -168,6 +197,18 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
     var size = 0L // what this world counts for its space
     private var charged = false // WORLD_COST is part of size
     private var madeBy = "" // who WORLD_COST counts for
+    private var eventTokens = 2.0 * cfg.worldEvents // events this world may broadcast beyond each client's own share
+    private var eventRefill = 0L
+
+    /** A shared pool for events above a client's own --event-rate, so one busy world cannot flood the server. */
+    private fun allowWorldEvent(): Boolean {
+        val now = System.nanoTime()
+        if (eventRefill != 0L) eventTokens = minOf(2.0 * cfg.worldEvents, eventTokens + (now - eventRefill) / 1e9 * cfg.worldEvents)
+        eventRefill = now
+        if (eventTokens < 1) return false
+        eventTokens--
+        return true
+    }
 
     fun closeAll() {
         closing = true
@@ -363,7 +404,9 @@ class Topic(val hub: Hub, val hash: String, val dir: String, val budget: Budget?
             }
             "send" -> {
                 if (s.role == "watch") return
-                if (!s.allow(cfg.rateMsgs) || (m.data?.size ?: 0) > cfg.maxValue || m.type == "" || m.type.toByteArray().size > 64) return
+                if ((m.data?.size ?: 0) > cfg.maxValue || m.type == "" || m.type.toByteArray().size > 64) return
+                // Each client's own share first; only events beyond it draw on the world's shared pool.
+                if (!s.allowEvent(cfg.eventRate) && !allowWorldEvent()) return
                 val x = Obj().s("t", "ev").s("type", m.type)
                 if (m.data != null && m.data.isNotEmpty()) x.raw("data", m.data)
                 val b = x.s("from", s.id).bytes()

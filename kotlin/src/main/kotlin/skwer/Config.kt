@@ -24,6 +24,8 @@ class Config {
     var maxEntities = 10000L
     var maxValue = 16384L
     var rateMsgs = 200L
+    var eventRate = 20L
+    var worldEvents = 200L
     var ipConns = 50L
     var proxies = "127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
     var proxyNets: List<Net> = emptyList() // proxies, read
@@ -63,6 +65,8 @@ private val FLAGS = listOf(
     Flag("ip-conns", Kind.INT, "Connections from one address at once, over all topics. An IPv6 address counts with its whole /64 network. Players behind one router share it, so raise it for a school or an event.", { it.ipConns }) { c, v -> c.ipConns = parseInt(v) },
     Flag("proxies", Kind.STRING, "Comma-separated addresses or networks of your reverse proxies. For a connection from one of them, the client's address is read from X-Forwarded-For. Empty trusts nobody.", { it.proxies }) { c, v -> c.proxies = v },
     Flag("rate", Kind.INT, "Messages per second accepted from one client. Short bursts of twice as many are fine.", { it.rateMsgs }) { c, v -> c.rateMsgs = parseInt(v) },
+    Flag("event-rate", Kind.INT, "Events (send) per second always accepted from one client, whatever others in the world are doing. Short bursts of twice as many are fine.", { it.eventRate }) { c, v -> c.eventRate = parseInt(v) },
+    Flag("world-events", Kind.INT, "Events (send) per second a whole world broadcasts beyond each client's --event-rate, shared by everyone in it. Caps the cost of broadcasting to a crowded world. Short bursts of twice as many are fine.", { it.worldEvents }) { c, v -> c.worldEvents = parseInt(v) },
 ).sortedBy { it.name }
 
 fun envName(flag: String) = "SKWER_" + flag.replace('-', '_').uppercase()
@@ -219,7 +223,8 @@ fun loadConfig(args: List<String>, env: Map<String, String> = System.getenv()): 
     }
     if (i < args.size) throw ConfigError("unexpected argument \"${args[i]}\"")
     if (c.tick < 5 * Config.MS || c.save <= 0 || c.grace < 0 ||
-        c.maxPeers < 1 || c.maxTopics < 1 || c.maxEntities < 1 || c.maxValue < 2 || c.rateMsgs < 1 || c.ipConns < 1
+        c.maxPeers < 1 || c.maxTopics < 1 || c.maxEntities < 1 || c.maxValue < 2 || c.rateMsgs < 1 || c.ipConns < 1 ||
+        c.eventRate < 1 || c.worldEvents < 1
     ) throw ConfigError("tick must be at least 5ms, save must be positive, and all limits at least 1")
     if (c.spacePeers < 1 || c.spaceBytes < 1) throw ConfigError("space-peers and space-bytes must be at least 1")
     if (c.closed && c.adminToken.toByteArray().size < 16) throw ConfigError("closed needs an admin-token of at least 16 characters, set ${envName("admin-token")}")
