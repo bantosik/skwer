@@ -40,7 +40,7 @@ space (tickets from a game backend) or the server's own key (tickets from `POST 
 | `top` | A topic, or a prefix ending in `*` | It matches the topic in `hello`. |
 | `role` | `play` or `watch` | It is one of these. |
 | `sub` | Player id (`p_...` or `g_...`) | It equals the player proven in the same `hello`. Optional in backend tickets, always set by `POST /tickets`. |
-| `acc` | Optional: the player's account in the game backend, 1-64 characters from `A-Z a-z 0-9 _ -` | It is not banned. Limits per player and bans count for it instead of the player id. |
+| `acc` | Optional: the player's account in the game backend, 1-64 characters from `A-Z a-z 0-9 _ -` | It is not banned. Needs `sub`. Limits per player and bans count for it instead of the player id. |
 | `aud` | The server's host, as in `hello` | It equals the server's host. |
 | `exp` | Expiry, Unix seconds | It is not more than 60 s in the past. |
 

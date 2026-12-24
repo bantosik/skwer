@@ -201,7 +201,8 @@ curl -H "$A" -d '{"player":"p_..."}' http://localhost:8080/admin/spaces/ID/bans
 The player is disconnected from every world of the space and refused until `DELETE /admin/spaces/ID/bans/p_...`.
 A player id comes from a key the player's browser makes, so a new browser is a new player. With access codes a ban slows
 someone down and deleting the code stops them. Where a ban must hold, use step 2b with `account` in `signTicket`: banning a
-player then also bans the account they last came with, in every browser. `{"account":"..."}` bans an account by name. In the
+player then also bans the account they came with, in every browser. If several accounts used that browser, only the player
+id is banned, because the Skwer server cannot tell whose fault it was: ban the right account by name. `{"account":"..."}` bans an account by name. In the
 list of `bans` an account starts with `@`, and `DELETE /admin/spaces/ID/bans/@ACCOUNT` lets it back in.
 
 ### Reference: admin API for spaces
@@ -218,7 +219,7 @@ All calls need the header `Authorization: Bearer $SKWER_ADMIN_TOKEN`. Errors are
 | `GET /admin/spaces/ID/invites` | Lists the access codes, without the codes themselves, with `used`: the number of different players, or for a code without a limit the number of redemptions, returning players included. |
 | `DELETE /admin/spaces/ID/invites/IID` | Deletes an access code. Worlds stay. Tickets made from it before stay valid until they expire. |
 | `GET /admin/spaces/ID/events` | The last 1000 refusals (`redeem_refused`, `join_refused`) and, kept apart so that refusals cannot push them out, the last 1000 of `redeem`, `invite_made`, `invite_removed`, `ban` and `unban`. Each with `player`, `from` (address), `invite` and the refusal `code`. Never an access code, ticket or key. Kept in memory; each event is also a line starting with `audit` in the Skwer server's log. |
-| `POST /admin/spaces/ID/bans` | `{"player":"p_..."}` or `{"account":"..."}`. Disconnects the player from every world of the space and refuses them from then on. A player's account, if their ticket named one, is banned with them. |
+| `POST /admin/spaces/ID/bans` | `{"player":"p_..."}` or `{"account":"..."}`. Disconnects the player from every world of the space and refuses them from then on. The account in their tickets is banned with them, unless several accounts used that browser. |
 | `DELETE /admin/spaces/ID/bans/PLAYER` | Lifts one ban: a player id, or `@ACCOUNT`. |
 
 **Tickets.** A ticket made from an access code is valid for `--ticket-ttl` (15 minutes by default). The Skwer server checks

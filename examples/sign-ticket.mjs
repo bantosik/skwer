@@ -19,11 +19,12 @@ const b64 = (b) => Buffer.from(b).toString("base64url");
  * A start ending in * needs pattern: true, so that a topic sent by a page never opens more than one world by accident.
  * player: bind the ticket to this player id (from the client); leave it out only for a ticket anyone may use.
  * account: the player's account in your backend, 1-64 characters from A-Z a-z 0-9 _ - (an id, not an email address).
- * Limits per player and bans then follow the account; without it they follow the browser, and a new browser is a new player.
+ * Needs player. Limits per player and bans then follow the account; without it they follow the browser, and a new browser is a new player.
  * role: "play" or "watch". ttl: seconds, default 15 minutes.
  */
 export function signTicket(privateKey, { space, host, topic, player, account, role = "play", ttl = 900, pattern = false }) {
   if (String(topic).includes("*") && !pattern) throw new TypeError("skwer: this topic opens many worlds; pass pattern: true if you mean it");
+  if (account && !player) throw new TypeError("skwer: a ticket with an account needs player too, or anyone holding it could play as that account");
   const key = createPrivateKey({ key: Buffer.from(privateKey, "base64url"), format: "der", type: "pkcs8" });
   const now = Math.floor(Date.now() / 1000);
   const claims = { sp: space, top: topic, role, ...(player && { sub: player }), ...(account && { acc: account }), aud: host, iat: now, exp: now + ttl, jti: b64(randomBytes(8)) };

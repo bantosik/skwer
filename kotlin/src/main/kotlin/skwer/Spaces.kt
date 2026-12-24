@@ -71,9 +71,13 @@ class Space(
     val bans: MutableSet<String> = ConcurrentHashMap.newKeySet() // changed under hub.mu, also read by the worlds' threads
     val invites = LinkedHashMap<String, Invite>() // by id
 
-    /** The account each player last came with, so that banning the player bans the account. The newest ones, in memory, guarded by hub.mu. */
-    val accounts = object : LinkedHashMap<String, String>() {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>) = size > 10_000
+    /**
+     * The accounts each player came with. Banning a player bans the account too, but only if it is the only one: people
+     * who share a browser are one player, and one of them must not get the other banned. The newest players, in memory,
+     * guarded by hub.mu.
+     */
+    val accounts = object : LinkedHashMap<String, Set<String>>() {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Set<String>>) = size > 10_000
     }
 
     // The newest AUDIT_KEEP of each, in memory; every one is also in the server log. Refusals are kept apart,
@@ -228,10 +232,12 @@ fun Hub.admit(sp: Space, topic: String, ticket: String, proof: Proof?, player: S
         if (t.sub != "" && t.sub != player) throw BadTicket("bad_ticket", "the ticket belongs to another player")
         if (t.role !in ROLES) throw BadTicket("bad_ticket", "unknown role ${goQuote(t.role)}")
         if (t.acc != "") {
+            // Without a player anyone holding the ticket could play, and be banned, as this account.
+            if (t.sub == "") throw BadTicket("bad_ticket", "a ticket that names an account must name its player too")
             who = whoOf(t.acc)
             if (who in sp.bans) throw BadTicket("banned", "you were removed from this space")
-            sp.accounts.remove(player) // so that it counts as the newest again
-            sp.accounts[player] = who
+            val known = sp.accounts.remove(player) ?: emptySet() // removed, so that it counts as the newest again
+            sp.accounts[player] = if (known.size < 8) known + who else known
         }
         t.role
     }
@@ -775,8 +781,8 @@ fun Hub.spaceRoutes(router: Router, admin: ((Request) -> Unit) -> (Request) -> U
             if (account != "" && !accountRe.matches(account)) return@withSpace fail(r, 400, "bad_request", "account must be 1-64 characters from A-Z a-z 0-9 _ -")
             val (who, added) = mu.withLock {
                 if (sp.bans.size >= 100_000) return@withSpace fail(r, 400, "bad_request", "too many bans")
-                // The account too, if the player came with one: a new browser makes a new player, but the account stays.
-                val who = if (account != "") listOf(whoOf(account)) else listOfNotNull(player, sp.accounts[player])
+                // The account too: a new browser makes a new player, but the account stays. See Space.accounts.
+                val who = if (account != "") listOf(whoOf(account)) else listOfNotNull(player, sp.accounts[player]?.singleOrNull())
                 val added = who.filter { sp.bans.add(it) }
                 try {
                     saveSpaces()

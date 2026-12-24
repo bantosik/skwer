@@ -588,7 +588,7 @@ async function accountSpace(body = {}, o = {}) {
   const keys = JSON.parse(execFileSync(root + "bin/skwer", ["keys"], { encoding: "utf8" }));
   const s = await spaceServer([], o), sp = await s.api("POST", "", { prefix: "town/", keys: [keys.public], ...body });
   const as = (account) => ({ access: { ticket: async (r) => signTicket(keys.private, { space: sp.id, host: r.host, topic: r.topic, player: r.player, account }) } });
-  return { s, sp, as };
+  return { s, sp, as, keys };
 }
 
 test("spaces: one account cannot take all places, whatever browser it comes with", async () => {
@@ -644,7 +644,7 @@ test("spaces: one player cannot use up the entities of a world", async () => {
 test("spaces: a ban follows the account into a new browser, and can name the account", async () => {
   const { s, sp, as } = await accountSpace();
   const a = await enter("town/a", s.host, as("mallory")), other = await enter("town/b", s.host, { ...as("mallory"), identity: "guest" });
-  const alice = await enter("town/a", s.host, as("alice")); // same browser key as a, another account
+  const alice = await enter("town/a", s.host, as("alice")); // same browser as a, another account
   assert.equal((await s.api("POST", `/${sp.id}/bans`, { player: other.player })).status, 201);
   await until(() => a.status === "offline" && other.status === "offline", "both browsers kicked");
   assert.equal(alice.status, "live");
@@ -657,6 +657,39 @@ test("spaces: a ban follows the account into a new browser, and can name the acc
   assert.equal((await s.api("POST", `/${sp.id}/bans`, {})).status, 400);
   assert.equal((await s.api("POST", `/${sp.id}/bans`, { account: "a b" })).status, 400);
   await assert.rejects(enter("town/a", s.host, as("not an id")), /bad_ticket/);
+  await s.stop();
+});
+
+test("spaces: nobody can get another account banned", async () => {
+  const { signTicket } = await import("../examples/sign-ticket.mjs");
+  const { s, sp, as, keys } = await accountSpace();
+  const alice = await enter("town/a", s.host, as("alice")), mallory = await enter("town/a", s.host, { ...as("mallory"), identity: "guest" });
+  const bans = async () => (await s.api("GET", "")).spaces[0].bans;
+  const guest = (ticket) => enter("town/b", s.host, { access: { ticket }, identity: "guest" });
+  const sign = (r, o) => signTicket(keys.private, { space: sp.id, host: r.host, topic: r.topic, player: r.player, account: "alice", ...o });
+  // a ticket made out to alice's browser, one with her name written in, one she lost that names no player
+  await assert.rejects(guest((r) => sign(r, { player: alice.player })), /another player/);
+  await assert.rejects(guest((r) => {
+    const [h, c, sig] = sign(r, { account: "mallory" }).split(".");
+    return [h, Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(c, "base64url")), acc: "alice" })).toString("base64url"), sig].join(".");
+  }), /signature/);
+  assert.throws(() => sign({ host: s.host, topic: "town/b" }, { player: undefined }), /needs player/);
+  const { createPrivateKey, sign: edSign } = await import("node:crypto");
+  await assert.rejects(guest((r) => {
+    const b = (x) => Buffer.from(JSON.stringify(x)).toString("base64url");
+    const input = b({ alg: "EdDSA" }) + "." + b({ sp: sp.id, top: r.topic, role: "play", acc: "alice", aud: r.host, exp: Math.floor(Date.now() / 1000) + 60 });
+    return input + "." + edSign(null, Buffer.from(input), createPrivateKey({ key: Buffer.from(keys.private, "base64url"), format: "der", type: "pkcs8" })).toString("base64url");
+  }), /must name its player/);
+  // the ban call itself needs the admin token, and running into limits bans nobody
+  assert.equal((await s.api("POST", `/${sp.id}/bans`, { account: "alice" }, "wrong-token-0123456789")).status, 401);
+  assert.deepEqual(await bans(), []);
+  assert.equal((await s.api("POST", `/${sp.id}/bans`, { player: mallory.player })).status, 201);
+  assert.deepEqual((await bans()).sort(), ["@mallory", mallory.player].sort());
+  assert.equal(alice.status, "live");
+  // alice and carol used one browser: banning it does not guess whose fault it was
+  const shared = await enter("town/c", s.host, as("carol")); shared.leave(); // alice's browser, now with a second account
+  await s.api("POST", `/${sp.id}/bans`, { player: alice.player });
+  assert.deepEqual((await bans()).sort(), ["@mallory", alice.player, mallory.player].sort());
   await s.stop();
 });
 
